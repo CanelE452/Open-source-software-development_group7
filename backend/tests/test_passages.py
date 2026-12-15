@@ -95,3 +95,60 @@ def test_excerpt_is_distinct_from_context_and_long_metadata_does_not_displace_sy
         assert ev.excerpt == "freeze on upload"
         assert ev.before + ev.excerpt + ev.after == body
         assert ev.excerpt == body[ev.start:ev.end]
+
+
+@pytest.mark.parametrize("method", ["semantic", "hybrid"])
+@pytest.mark.parametrize("noise", [
+    "Hi!", "Hello everyone,", "@owner @helper", "@user (audio), @other (model code)",
+    "Output:", "Minimal reproducer:", "### System Info\n\n- Python version: 3.12\n- Platform: Linux",
+    "### Who can help?", "### Reproduction", "### System Info", "_No response_",
+    "<!-- Keep on adding more -->", "...", "sda", "- [ ] Model available",
+    "### Expected behavior\n\nMemory stays constant", "## 기대 동작\n오류 없이 완료된다",
+])
+def test_noisy_peak_keeps_rank_but_quotes_actual_comment(tmp_path, method, noise):
+    url = "https://github.com/o/r/issues/2"
+    comment = Comment(7, "### Actual behavior\r\n\r\n한글 입력 중 멈춤", url + "#issuecomment-7")
+    encoder = Encoder()
+
+    def encode(texts):
+        return [[1, 0] if t == "멈춰" or t.startswith("Editor input bug\n")
+                else [4, 3] if "한글 입력 중 멈춤" in t else [0, 1] for t in texts]
+
+    encoder.encode = encode
+    with SQLiteRepository(tmp_path / "db") as db:
+        db.save_snapshot("o/r", [
+            Issue(1, "Unrelated issue"),
+            Issue(2, "Editor input bug", noise, url, comments=(comment,)),
+        ])
+        hit, other = SearchEngine(db, encoder).search("o/r", "멈춰", method=method).results
+        assert [hit.number, other.number] == [2, 1]
+        assert hit.score == (1.0 if method == "semantic" else 1 / 61)
+        ev = hit.evidence
+        assert ev.comment_id == 7 and ev.url == comment.url
+        assert ev.excerpt == comment.body[ev.start:ev.end] == "한글 입력 중 멈춤"
+
+
+def test_expected_section_ends_at_actual_heading_and_keeps_short_error(tmp_path):
+    body = "### Expected behavior\n\nNo freeze on exit\n\n### Actual behavior\n\nOOM"
+    with SQLiteRepository(tmp_path / "db") as db:
+        db.save_snapshot("o/r", [Issue(1, "freeze", body)])
+        engine = SearchEngine(db, Encoder())
+        assert engine.search("o/r", "freeze").results[0].evidence.excerpt == "freeze"
+        assert engine.search("o/r", "OOM").results[0].evidence.excerpt == "OOM"
+
+
+def test_bm25_skips_template_and_preserves_matching_span(tmp_path):
+    body = "### System Info\n\n### Actual behavior\n\nSystem crashes on startup."
+    with SQLiteRepository(tmp_path / "db") as db:
+        db.save_snapshot("o/r", [Issue(1, "Failure during boot", body)])
+        hit, = SearchEngine(db).search("o/r", "system").results
+        assert hit.evidence.excerpt == "System crashes on startup."
+        assert body[hit.evidence.start:hit.evidence.end] == hit.evidence.excerpt
+
+
+@pytest.mark.parametrize("method", ["semantic", "hybrid"])
+def test_no_quote_when_only_placeholders_remain(tmp_path, method):
+    with SQLiteRepository(tmp_path / "db") as db:
+        db.save_snapshot("o/r", [Issue(1, "...", "### Who can help?\n\n@helper\n\n</details>")])
+        hit, = SearchEngine(db, Encoder()).search("o/r", "문제", method=method).results
+        assert hit.number == 1 and hit.evidence is None

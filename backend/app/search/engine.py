@@ -7,7 +7,9 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 
 from backend.app.search.embeddings import Embedder
-from backend.app.search.passages import Evidence, InputWindow, normalize as _normalize, sources
+from backend.app.search.passages import (
+    Evidence, InputWindow, display_excerpt, normalize as _normalize, passage_blocks, sources,
+)
 from backend.app.storage import Issue, Snapshot, SQLiteRepository, normalize_repository
 
 
@@ -39,7 +41,7 @@ class SearchHit:
     score: float
     score_type: str
     state: str
-    evidence: Evidence
+    evidence: Evidence | None
 
 
 @dataclass(frozen=True)
@@ -107,24 +109,28 @@ def _unit_vectors(vectors, expected_count: int, dimension: int | None = None) ->
     return normalized
 
 
-def _lexical_evidence(issue: Issue, query: str) -> Evidence:
+def _lexical_evidence(issue: Issue, query: str) -> Evidence | None:
     wanted = set(_tokens(query))
     best = None
-    strength = -1
-    for kind, cid, url, text in sources(issue):
-        for start in range(0, len(text), 280):
-            excerpt = text[start:start + 400]
-            matches = len(wanted.intersection(_tokens(excerpt)))
-            if matches > strength:
-                best = Evidence(kind, cid, url, start, start + len(excerpt), excerpt)
-                strength = matches
+    strength = 0
+    for kind, cid, url, raw in sources(issue):
+        for lo, block, allowed in passage_blocks(raw):
+            if not allowed:
+                continue
+            for offset in range(0, len(block), 280):
+                excerpt = block[offset:offset + 400]
+                matches = len(wanted.intersection(_tokens(excerpt)))
+                if matches > strength and display_excerpt(excerpt):
+                    start = lo + offset
+                    best = Evidence(kind, cid, url, start, start + len(excerpt), excerpt)
+                    strength = matches
     return best
 
 
 @dataclass
 class SemanticIndex:
     key: tuple
-    passages: list[tuple[int, Evidence]]
+    passages: list[tuple[int, Evidence | None]]
     vectors: object
     dimension: int
 
@@ -145,7 +151,7 @@ class SemanticIndex:
                 score = min(1.0, max(-1.0, float(score)))
                 if number not in best or score > best[number]:
                     best[number] = score
-                if number not in peak or score > peak[number]:
+                if source is not None and (number not in peak or score > peak[number]):
                     peak[number] = score
                     evidence[number] = source
             totals.update(best)
@@ -224,13 +230,14 @@ class SearchEngine:
             ranked = sorted(combined.items(), key=lambda item: (-item[1], item[0]))
             score_type = "rrf"
         by_number = {issue.number: issue for issue in issues}
-        hits = [
-            SearchHit(
-                number, by_number[number].title, by_number[number].url, score, score_type,
-                by_number[number].state, (evidence.get(number) or _lexical_evidence(by_number[number], query)).with_context(by_number[number]),
-            )
-            for number, score in ranked[:top_k]
-        ]
+        hits = []
+        for number, score in ranked[:top_k]:
+            issue = by_number[number]
+            quote = _lexical_evidence(issue, query) if method == "bm25" else evidence.get(number)
+            hits.append(SearchHit(
+                number, issue.title, issue.url, score, score_type, issue.state,
+                quote.with_context(issue) if quote is not None else None,
+            ))
         return SearchResponse(repository, snapshot, method, hits, model)
 
     def _semantic(self, snapshot, issues, problem, error, environment):

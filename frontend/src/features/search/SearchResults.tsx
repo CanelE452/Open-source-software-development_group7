@@ -52,7 +52,7 @@ export function SearchResults({ searchResponse, onSelectIssue }: SearchResultsPr
               <span className="score">{scores[kind]} <b>{item.score.toFixed(4)}</b></span>
             </div>
             <h3>{item.title}</h3>
-            {ev && (
+            {ev && ev.excerpt.trim() !== item.title.trim() && (
               <figure>
                 <figcaption>{ev.source_type === 'title' ? '제목' :
                   ev.source_type === 'comment' ? '댓글 #' + ev.comment_id : '본문'} 원문</figcaption>

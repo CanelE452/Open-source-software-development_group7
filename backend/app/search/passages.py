@@ -64,6 +64,51 @@ def _blocks(text: str):
     yield start, len(text)
 
 
+def passage_blocks(raw: str):
+    """Keep all blocks for scoring, including expected outcomes and template sections."""
+    section = ""
+    for lo, hi in _blocks(raw):
+        block = raw[lo:hi]
+        lo += len(block) - len(block.lstrip())
+        block = block.strip()
+        if not block:
+            continue
+        heading = re.match(r"^#{1,6}\s+([^\n]+)", block)
+        if heading:
+            section = heading[1].strip(" #*:\r").casefold()
+        allowed = section not in {
+            "expected", "expected behavior", "expected behaviour", "expected result",
+            "expected results", "expected output", "기대 동작", "예상 동작", "기대 결과", "예상 결과",
+            "who can help?", "who can help",
+        }
+        # A reporter may describe the actual bug under System Info instead of listing versions.
+        if section in {"system info", "environment", "환경 정보"} and re.match(
+            r"^[-*] [^\n:]+:", block
+        ):
+            allowed = False
+        yield lo, block, allowed
+
+
+def display_excerpt(text: str) -> bool:
+    """Reject template fragments without discarding short error codes such as OOM."""
+    text = text.strip()
+    if not any(c.isalnum() for c in text):
+        return False
+    if re.fullmatch(r"#{1,6}\s+[^\n]+|<!--.*?-->|</?\w+>|https?://\S+|[a-z]{1,3}", text, re.S):
+        return False
+    if text.strip("_* ").casefold() in {"no response", "n/a"}:
+        return False
+    if re.fullmatch(r"(?:hi|hello|hey)(?: (?:all|everyone|team))?[,!. ]*", text, re.I):
+        return False
+    if re.fullmatch(r"(?:minimal reproducer|output|output on main|caller script):", text, re.I):
+        return False
+    if text.startswith("🤖 Generated with "):
+        return False
+    if text.startswith("@") and not re.sub(r"@[\w-]+(?: \([^()\n]*\))?", "", text).strip(" ,\n"):
+        return False
+    return not all(re.match(r"\s*[-*] \[[ xX]\]", line) for line in text.splitlines())
+
+
 class InputWindow:
     def __init__(self, embedder):
         self.e5 = embedder.model_id == E5_MODEL_ID
@@ -138,12 +183,10 @@ class InputWindow:
             title = title[:offsets[23][1]]
         for kind, cid, url, raw in sources(issue):
             context = prefix if kind == "title" else prefix + title + "\n"
-            for lo, hi in _blocks(raw):
-                block = raw[lo:hi]
-                lo += len(block) - len(block.lstrip())
-                block = block.strip()
-                if not block:
-                    continue
+            for lo, block, allowed in passage_blocks(raw):
                 for start, end, text in self._windows(block, context):
-                    evidence = Evidence(kind, cid, url, lo + start, lo + end, raw[lo + start:lo + end])
+                    excerpt = block[start:end]
+                    evidence = None
+                    if allowed and display_excerpt(excerpt):
+                        evidence = Evidence(kind, cid, url, lo + start, lo + end, excerpt)
                     yield text, evidence

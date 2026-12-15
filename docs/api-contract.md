@@ -93,7 +93,7 @@
 
 - 서버는 방식 생략 시 `hybrid`, 화면은 기본 `semantic`을 사용한다. `error`, `environment`, `snapshot_id`는 선택 사항이다. 시점 생략 시 해당 저장소의 가장 최근 수집본(부분본 포함)을 사용한다. 지정한 시점이 없거나 저장소가 다르면 404다.
 - `score_type`은 요청 방식이다. `score_kind`는 각각 `bm25`, `cosine`, `rrf`다. `model`은 의미·혼합 검색에 사용한 `model_id`와 `model_revision`을 담는다.
-- `evidence`는 실제 선택한 제목(`title`), 본문(`issue_body`), 댓글(`comment`)의 `excerpt`와 원문 URL을 담는다. `start`부터 `end` 직전까지의 원문 유니코드 코드 포인트 범위다. 짧은 발췌의 `before`·`after`는 읽기용 주변 문장이다. 댓글은 `comment_id`와 해당 댓글 링크를 함께 반환한다.
+- `evidence`는 실제 선택한 제목(`title`), 본문(`issue_body`), 댓글(`comment`)의 `excerpt`와 원문 URL을 담는다. `start`부터 `end` 직전까지의 원문 유니코드 코드 포인트 범위다. 짧은 발췌의 `before`·`after`는 읽기용 주변 문장이다. 댓글은 `comment_id`와 해당 댓글 링크를 함께 반환한다. 표시할 발췌가 없으면 `evidence`는 `null`이고 이슈 링크는 `html_url`에서 확인한다. 이슈 점수는 발췌 선택과 별도로 계산한다.
 - 스냅샷이 없으면 200, `results: []`, `snapshot_id`·`collected_at`·`scope`가 모두 `null`이다. 범위가 없는 CLI 자료는 `scope`만 `null`일 수 있다. 일치하는 문서가 없어도 시점과 부분 수집 표시를 유지한다.
 
 다음은 형식 예시다.
