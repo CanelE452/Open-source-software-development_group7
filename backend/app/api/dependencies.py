@@ -34,7 +34,17 @@ def init_app_state(app: FastAPI, settings: Settings | None = None) -> None:
     if not hasattr(state, "github_client_factory"):
         state.github_client_factory = default_client_factory(state.settings)
     if not hasattr(state, "search_backend"):
-        state.search_backend = SQLiteSearchBackend(state.settings.database_path, state.settings.embedding_model)
+        settings = state.settings
+        if settings.c6_models is None:
+            state.search_backend = SQLiteSearchBackend(
+                settings.database_path, settings.embedding_model, settings.passage_score,
+                rank_fusion=settings.rank_fusion,
+            )
+        else:
+            state.search_backend = SQLiteSearchBackend(
+                settings.database_path, "minilm", "blend", rank_fusion=True,
+                c6_models=settings.c6_models,
+            )
     if not hasattr(state, "summary_backend"):
         state.summary_backend = OllamaSummaryBackend()
 

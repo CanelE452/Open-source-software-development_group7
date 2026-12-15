@@ -133,8 +133,10 @@ class SemanticIndex:
     passages: list[tuple[int, Evidence | None]]
     vectors: object
     dimension: int
+    blend: bool = False
 
-    def rank(self, query_vectors):
+    def rank(self, query_vectors, body=None):
+        body_peak = {}
         if self.dimension != len(query_vectors[0]):
             raise ValueError("Embedding dimensions do not match")
         totals = Counter()
@@ -147,20 +149,33 @@ class SemanticIndex:
             else:
                 scores = self.vectors @ query
             best = {}
+            second = {}
             for (number, source), score in zip(self.passages, scores):
                 score = min(1.0, max(-1.0, float(score)))
                 if number not in best or score > best[number]:
+                    if self.blend and number in best:
+                        second[number] = best[number]
                     best[number] = score
+                elif self.blend and (number not in second or score > second[number]):
+                    second[number] = score
+                if body is not None and source and source.source_type != "title":
+                    if number not in body_peak or score > body_peak[number]:
+                        body_peak[number] = score
+                        body[number] = source
                 if source is not None and (number not in peak or score > peak[number]):
                     peak[number] = score
                     evidence[number] = source
+            for number, runner_up in second.items():
+                best[number] = 0.75 * best[number] + 0.25 * runner_up
             totals.update(best)
         ranking = [(n, score / len(query_vectors)) for n, score in totals.items()]
         return sorted(ranking, key=lambda item: (-item[1], item[0])), evidence
 
 
 class SearchEngine:
-    def __init__(self, repository: SQLiteRepository, embedder: Embedder | None = None):
+    def __init__(self, repository: SQLiteRepository, embedder: Embedder | None = None,
+                 *, blend: bool = False):
+        self.blend = blend
         self.repository = repository
         self.embedder = embedder
         self._indexes: dict[str, _BM25Index] = {}
@@ -172,6 +187,7 @@ class SearchEngine:
             "bm25": {"k1": BM25_K1, "b": BM25_B},
             "hybrid": {"rrf_k": RRF_K},
             "preprocessing_version": TEXT_VERSION,
+            "semantic": {"passage_score": "blend" if self.blend else "max"},
         }
 
     def search(
@@ -221,7 +237,7 @@ class SearchEngine:
         if method == "bm25":
             ranked, score_type = lexical, "bm25"
         elif method == "semantic":
-            ranked, score_type = semantic, "cosine"
+            ranked, score_type = semantic, "passage_blend" if self.blend else "cosine"
         else:
             combined = Counter()
             for ranking in (lexical, semantic):
@@ -240,7 +256,7 @@ class SearchEngine:
             ))
         return SearchResponse(repository, snapshot, method, hits, model)
 
-    def _semantic(self, snapshot, issues, problem, error, environment):
+    def _semantic(self, snapshot, issues, problem, error, environment, body=None):
         if self.embedder is None:
             raise ValueError("Semantic and hybrid search require an embedder")
         model_id, revision = self.embedder.model_id, self.embedder.model_revision
@@ -251,15 +267,20 @@ class SearchEngine:
         query_vectors = _unit_vectors(self.embedder.encode(queries), len(queries))
         dimension = len(query_vectors[0])
         key = (snapshot.repository, snapshot.snapshot_id, snapshot.content_hash,
-               model_id, revision, TEXT_VERSION, window.limit)
+               model_id, revision, TEXT_VERSION, window.limit, self.blend)
         if self.semantic_index and self.semantic_index.key == key:
-            return self.semantic_index.rank(query_vectors)
+            return self.semantic_index.rank(query_vectors, body)
 
         passages = []
         hashes = []
         texts = {}
         for issue in issues:
-            for text, evidence in window.documents(issue):
+            seen = set()
+            for text, evidence, location in window.ranking_documents(issue):
+                if self.blend:
+                    if location in seen:
+                        continue
+                    seen.add(location)
                 text_hash = _text_hash(text, window.limit)
                 texts[text_hash] = text
                 hashes.append(text_hash)
@@ -286,5 +307,5 @@ class SearchEngine:
             matrix = np.asarray(rows)
         if added:
             self.repository.put_embeddings(model_id, revision, added)
-        self.semantic_index = SemanticIndex(key, passages, matrix, dimension)
-        return self.semantic_index.rank(query_vectors)
+        self.semantic_index = SemanticIndex(key, passages, matrix, dimension, self.blend)
+        return self.semantic_index.rank(query_vectors, body)

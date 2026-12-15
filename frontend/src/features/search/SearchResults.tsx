@@ -18,7 +18,7 @@ interface SearchResultsProps {
 }
 
 const methods = { semantic: '의미 검색', bm25: '단어 일치', hybrid: '혼합 검색' };
-const scores = { cosine: '코사인 유사도', bm25: 'BM25 점수', rrf: 'RRF 순위 점수' };
+const scores = { cosine: '코사인 유사도', passage_blend: '구간 종합 점수', rank_fusion: '순위 결합 점수', rerank: '재순위화 점수', bm25: 'BM25 점수', rrf: 'RRF 순위 점수' };
 
 export function SearchResults({ searchResponse, onSelectIssue }: SearchResultsProps) {
   if (!searchResponse) return null;
@@ -34,7 +34,20 @@ export function SearchResults({ searchResponse, onSelectIssue }: SearchResultsPr
       <div className="hint">
         <Scope scope={scope} />
         {collected_at && <> · {new Date(collected_at).toLocaleString()} 수집</>}
-        {searchResponse.model && <div>검색 모델 {searchResponse.model.model_id}</div>}
+        {searchResponse.model && <div>검색 모델 {searchResponse.model.model_id}
+          {searchResponse.model.secondary_model_id && <> + {searchResponse.model.secondary_model_id}</>}
+        </div>}
+        {searchResponse.model?.fallback === 'e5_unavailable' &&
+          <p role="status">E5를 사용할 수 없어 MiniLM 구간 종합 점수로 검색했습니다.</p>}
+        {method === 'hybrid' && <div>단어 일치와 MiniLM 구간 종합 검색(A3)을 결합했습니다.</div>}
+        {searchResponse.model?.strategy && <div>
+          {searchResponse.model.strategy}
+          {searchResponse.model.translations === '1' && ' · 한영 번역으로 후보 확장'}
+          {Number(searchResponse.model.rescored) > 0 &&
+            <> · {searchResponse.model.scorer === 'qwen' ? 'Qwen3' : 'BGE'} 재순위화 {searchResponse.model.rescored}건</>}
+        </div>}
+        {searchResponse.model?.strategy === 'B2' && searchResponse.model.fallback &&
+          <p role="status">새 검색 경로에 오류가 있어 B2로 검색했습니다. ({searchResponse.model.fallback})</p>}
         <div>스냅샷 <code>{snapshot_id}</code></div>
       </div>
       {results.length === 0 && <p role="status">{scope?.issue_count === 0
@@ -52,6 +65,8 @@ export function SearchResults({ searchResponse, onSelectIssue }: SearchResultsPr
               <span className="score">{scores[kind]} <b>{item.score.toFixed(4)}</b></span>
             </div>
             <h3>{item.title}</h3>
+            {!ev && <p className="hint">표시할 원문 근거가 없습니다.</p>}
+            {ev && ev.excerpt.trim() === item.title.trim() && <p className="hint">근거는 위 제목입니다.</p>}
             {ev && ev.excerpt.trim() !== item.title.trim() && (
               <figure>
                 <figcaption>{ev.source_type === 'title' ? '제목' :
