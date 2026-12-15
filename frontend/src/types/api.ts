@@ -102,7 +102,7 @@ export interface SearchIssueItem {
   score: number;
   score_type: string;
   state: string | null;
-  score_kind?: 'cosine' | 'bm25' | 'rrf' | null;
+  score_kind?: 'cosine' | 'passage_blend' | 'rank_fusion' | 'rerank' | 'bm25' | 'rrf' | null;
   evidence?: {
     source_type: 'title' | 'issue_body' | 'comment';
     comment_id: number | null;
@@ -118,7 +118,7 @@ export interface SearchIssueItem {
 export interface SearchIssuesResponse {
   repository?: string;
   method?: 'bm25' | 'semantic' | 'hybrid';
-  model?: { model_id: string; model_revision: string } | null;
+  model?: { model_id: string; model_revision: string; secondary_model_id?: string; secondary_model_revision?: string; fusion?: string; fallback?: string; strategy?: string; scorer?: string; translations?: string; rescored?: string } | null;
   results: SearchIssueItem[];
   snapshot_id: string | null;
   collected_at: string | null;

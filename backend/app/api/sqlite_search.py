@@ -21,13 +21,22 @@ from backend.app.schemas.search import (
 )
 from backend.app.search import SearchEngine
 from backend.app.search.embeddings import E5_MODEL_ID, E5_MODEL_REVISION, SentenceTransformerEmbedder
+from backend.app.search.fusion import combine, metadata_for, run_path
 from backend.app.storage import Comment, Issue, SQLiteRepository, normalize_repository
 
 
 class SQLiteSearchBackend:
     available = True
 
-    def __init__(self, db_path: Path, model: str = "minilm") -> None:
+    def __init__(self, db_path: Path, model: str = "minilm", passage_score: str = "max",
+                 *, rank_fusion: bool = False, c6_models: Path | None = None) -> None:
+        if rank_fusion and (model != "minilm" or passage_score != "blend"):
+            raise ValueError("Rank fusion requires minilm and blend for the fallback path")
+        if passage_score not in {"max", "blend"}:
+            raise ValueError("ISSUE_FINDER_PASSAGE_SCORE must be max or blend")
+        if passage_score == "blend" and model != "minilm":
+            raise ValueError("ISSUE_FINDER_PASSAGE_SCORE=blend requires minilm")
+        self._blend = passage_score == "blend"
         self._db_path = db_path
         cache = REPO_ROOT / "data" / "models"
         if model == "e5":
@@ -36,9 +45,72 @@ class SQLiteSearchBackend:
             self._embedder = SentenceTransformerEmbedder(cache_folder=cache)
         else:
             self._embedder = None
+        self._secondary = SentenceTransformerEmbedder(
+            E5_MODEL_ID, E5_MODEL_REVISION, cache_folder=cache, local_files_only=True
+        ) if rank_fusion else None
+        self._fusion_indices = (None, None)
         self._embedding_lock = Lock()
         self._embedding_states = {}
         self._last_index = None
+        self.advanced = None
+        self.strict_b2 = False
+        self._snapshot_indices = {}
+        if c6_models is not None:
+            if not rank_fusion:
+                raise ValueError("C6 requires MiniLM/E5 rank fusion")
+            from backend.app.search.advanced import LocalModels
+            for encoder in (self._embedder, self._secondary):
+                encoder.cache_folder = str(c6_models / "embeddings")
+                encoder.local_files_only = True
+            self.advanced = ("C6", LocalModels(c6_models, "KE50", "bge"))
+            self.strict_b2 = True
+
+    def _fused(self, db, snapshot, request, fallback):
+        issues = db.list_issues(snapshot.snapshot_id)
+        full = False
+        mini = SearchEngine(db, self._embedder, blend=not full)
+        e5 = SearchEngine(db, self._secondary)
+        mini.semantic_index, e5.semantic_index = self._fusion_indices
+        args = (snapshot, issues, request.problem, request.error or "", request.environment or "")
+        cache_key = (snapshot.repository, snapshot.snapshot_id, snapshot.content_hash)
+        if self.strict_b2:
+            mini.semantic_index, e5.semantic_index = self._snapshot_indices.get(cache_key, (None, None))
+        reason = None
+        if self.advanced:
+            from time import monotonic
+            from backend.app.search.advanced import retrieve
+            mode, models = self.advanced
+            try:
+                start = monotonic()
+                response, _ = retrieve((mini, e5), models, *args, request.top_k, mode)
+                if monotonic() - start > 120:
+                    raise TimeoutError("Local inference took over two minutes")
+                self._snapshot_indices[cache_key] = (mini.semantic_index, e5.semantic_index)
+                return response
+            except Exception as exc:
+                reason = type(exc).__name__
+        first = run_path(mini, *args, "minilm")
+        try:
+            second = run_path(e5, *args, "e5")
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+            if self.strict_b2:
+                raise BackendUnavailable("search", "B2 검색에 필요한 E5를 실행할 수 없습니다.")
+            result = fallback.search(
+                snapshot.repository, request.problem, error=request.error or "",
+                environment=request.environment or "", method="semantic",
+                top_k=request.top_k, snapshot_id=snapshot.snapshot_id,
+            )
+            result.model["fallback"] = "e5_unavailable"
+            return result
+        self._fusion_indices = (mini.semantic_index, e5.semantic_index)
+        metadata = metadata_for(self._embedder, self._secondary, full)
+        if self.strict_b2:
+            self._snapshot_indices[cache_key] = self._fusion_indices
+            metadata["strategy"] = "B2"
+            if reason:
+                metadata["fallback"] = reason
+        result, _ = combine(snapshot, issues, [first, second], request.top_k, metadata, full=full)
+        return result
 
     def embedding_state(self, snapshot_id: str) -> str:
         return self._embedding_states.get(snapshot_id, "not_ready")
@@ -95,7 +167,7 @@ class SQLiteSearchBackend:
 
         sid = snapshot.snapshot_id
         use_model = request.method != SearchMethod.bm25 and snapshot.issue_count > 0
-        engine = SearchEngine(db, embedder=self._embedder if use_model else None)
+        engine = SearchEngine(db, embedder=self._embedder if use_model else None, blend=self._blend)
         with (self._embedding_lock if use_model else nullcontext()):
             if use_model:
                 if self._embedder is None:
@@ -105,15 +177,18 @@ class SQLiteSearchBackend:
                 if self.embedding_state(sid) != "ready":
                     self._embedding_states[sid] = "preparing"
             try:
-                result = engine.search(
-                    request.repository,
-                    request.problem,
-                    error=request.error or "",
-                    environment=request.environment or "",
-                    method=request.method.value,
-                    top_k=request.top_k,
-                    snapshot_id=sid,
-                )
+                if use_model and request.method == SearchMethod.semantic and self._secondary is not None:
+                    result = self._fused(db, snapshot, request, engine)
+                else:
+                    result = engine.search(
+                        request.repository,
+                        request.problem,
+                        error=request.error or "",
+                        environment=request.environment or "",
+                        method=request.method.value,
+                        top_k=request.top_k,
+                        snapshot_id=sid,
+                    )
             except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
                 if use_model:
                     self._embedding_states[sid] = "failed"

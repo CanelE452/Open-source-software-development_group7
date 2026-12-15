@@ -92,7 +92,7 @@
 중복 확률이나 해결 성공률로 표현하지 않는다.
 
 - 서버는 방식 생략 시 `hybrid`, 화면은 기본 `semantic`을 사용한다. `error`, `environment`, `snapshot_id`는 선택 사항이다. 시점 생략 시 해당 저장소의 가장 최근 수집본(부분본 포함)을 사용한다. 지정한 시점이 없거나 저장소가 다르면 404다.
-- `score_type`은 요청 방식이다. `score_kind`는 각각 `bm25`, `cosine`, `rrf`다. `model`은 의미·혼합 검색에 사용한 `model_id`와 `model_revision`을 담는다.
+- `score_type`은 요청 방식이다. 단어 검색의 `score_kind`는 `bm25`, 혼합 검색은 `rrf`다. 의미 검색은 기본값 `ISSUE_FINDER_PASSAGE_SCORE=max`에서 `cosine`을 반환한다. MiniLM에서 `ISSUE_FINDER_PASSAGE_SCORE=blend`를 지정하면 `passage_blend`(구간 종합 점수)를 반환한다. 각 질의 창에서 서로 다른 원문 위치의 최고점에 75%, 차점에 25%를 부여한다. 구간이 하나면 그 점수를 사용하고 긴 질문은 창별 점수를 평균한다. 혼합 검색도 같은 의미 순위를 사용한다. `model`은 의미·혼합 검색에 사용한 `model_id`와 `model_revision`을 담는다.
 - `evidence`는 실제 선택한 제목(`title`), 본문(`issue_body`), 댓글(`comment`)의 `excerpt`와 원문 URL을 담는다. `start`부터 `end` 직전까지의 원문 유니코드 코드 포인트 범위다. 짧은 발췌의 `before`·`after`는 읽기용 주변 문장이다. 댓글은 `comment_id`와 해당 댓글 링크를 함께 반환한다. 표시할 발췌가 없으면 `evidence`는 `null`이고 이슈 링크는 `html_url`에서 확인한다. 이슈 점수는 발췌 선택과 별도로 계산한다.
 - 스냅샷이 없으면 200, `results: []`, `snapshot_id`·`collected_at`·`scope`가 모두 `null`이다. 범위가 없는 CLI 자료는 `scope`만 `null`일 수 있다. 일치하는 문서가 없어도 시점과 부분 수집 표시를 유지한다.
 
@@ -201,3 +201,17 @@
 ## 모듈 연결점
 
 `api/dependencies.py`에서 `SQLiteSearchBackend`와 `OllamaSummaryBackend`를 주입한다. `app.state`에 이미 등록한 테스트용 객체를 유지한다.
+
+## 로컬 순위 결합 검색
+
+ISSUE_FINDER_RANK_FUSION=1은 minilm, blend 설정에서 의미 검색에만 적용한다. MiniLM 구간 종합 순위와 E5 최고점 순위에서 각각 20개를 합친다. 동점은 가장 높은 단일 순위와 이슈 번호로 해결한다. 근거는 순위가 높은 경로부터 선택한다. 각 경로는 1/(60+순위)를 기여한다. score_type은 semantic, score_kind는 rank_fusion이며 model에 secondary_model_id, secondary_model_revision, fusion을 추가한다. E5 실패 시 fallback이 e5_unavailable이고 MiniLM 구간 종합으로 복귀한다. hybrid는 기존 BM25와 MiniLM 구간 종합을 사용한다.
+
+## 한국어 증상 검색 C6
+
+서버를 시작하기 전에 ISSUE_FINDER_C6_MODELS를 로컬 모델 폴더의 절대 경로로 설정하면 의미 검색에서 C6를 사용한다. 값이 없으면 기존 검색 설정을 유지한다. C6 설정이 있으면 MiniLM 구간 종합 및 E5 결합을 사용하며 혼합 검색은 BM25와 MiniLM 구간 종합을 쓴다. 단어 검색은 기존과 같다.
+
+POST /api/search에서 method를 semantic으로 지정한다. 자동 번역은 문제 설명에만 적용한다. 각 언어와 모델별로 50개까지 이슈를 모은 후 한국어와 원문으로 재채점한다. top_k는 최종 반환 개수다. score_kind는 rerank이며 점수는 음수 또는 1을 넘을 수 있다. 확률로 해석하지 않는다. model.strategy는 C6, scorer는 bge, candidates와 rescored는 후보 수와 재채점 수, translations는 번역 횟수다. model 값들은 문자열이다.
+
+추가 모델이 실패하면 model.strategy가 B2, score_kind가 rank_fusion으로 바뀌며 model.fallback에 예외 종류를 기록한다. 이 경로에서 기본 모델도 실패하면 검색 오류를 반환한다. 기존 요청·응답 구조 및 원문 위치는 유지한다.
+
+[실행과 모델 배치 안내](c6-search.md)

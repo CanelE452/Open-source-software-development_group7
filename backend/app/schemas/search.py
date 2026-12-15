@@ -62,7 +62,7 @@ class SearchResultItem(BaseModel):
     score: float
     score_type: str = Field(description="점수 종류: bm25 | semantic | hybrid")
     state: str | None = None
-    score_kind: Literal["cosine", "bm25", "rrf"] | None = None
+    score_kind: Literal["cosine", "passage_blend", "rank_fusion", "rerank", "bm25", "rrf"] | None = None
     evidence: SearchEvidence | None = None
 
 

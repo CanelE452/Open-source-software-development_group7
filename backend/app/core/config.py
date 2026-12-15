@@ -81,6 +81,9 @@ class Settings:
     comment_pages: int = 12
     collection_timeout: float = 180.0
     embedding_model: str = "minilm"
+    passage_score: str = "max"
+    rank_fusion: bool = False
+    c6_models: Path | None = None
 
     def github_headers(self) -> dict[str, str]:
         """GitHub REST API 요청 공통 헤더. 토큰이 있으면 인증을 추가한다."""
@@ -100,8 +103,13 @@ def get_settings() -> Settings:
     """설정을 한 번 읽어 캐시한다. 테스트에서는 `get_settings.cache_clear()`로 초기화한다."""
 
     load_env_file()
+    fusion = os.getenv("ISSUE_FINDER_RANK_FUSION", "0").strip()
+    if fusion not in {"0", "1"}:
+        raise ValueError("ISSUE_FINDER_RANK_FUSION must be 0 or 1")
     token = os.getenv("GITHUB_TOKEN") or None
+    c6_dir = os.getenv("ISSUE_FINDER_C6_MODELS", "").strip()
     return Settings(
+        c6_models=Path(c6_dir).expanduser().resolve() if c6_dir else None,
         github_token=token,
         github_api_base=os.getenv("GITHUB_API_BASE", "https://api.github.com"),
         github_api_version=os.getenv("GITHUB_API_VERSION", "2022-11-28"),
@@ -111,6 +119,8 @@ def get_settings() -> Settings:
         max_issues=max(1, min(2000, _int_env("COLLECTION_MAX_ISSUES", 300))),
         issue_pages=max(1, _int_env("COLLECTION_ISSUE_PAGES", 50)),
         comment_pages=max(0, _int_env("COLLECTION_COMMENT_PAGES", 12)),
+        rank_fusion=fusion == "1",
+        passage_score=os.getenv("ISSUE_FINDER_PASSAGE_SCORE", "max").strip().lower(),
         embedding_model=os.getenv("ISSUE_FINDER_EMBEDDING_MODEL", "minilm").strip().lower(),
         collection_timeout=max(1.0, _float_env("COLLECTION_TIMEOUT", 180.0)),
         max_comments=max(0, _int_env("COLLECTION_MAX_COMMENTS", 300)),

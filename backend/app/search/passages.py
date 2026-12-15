@@ -176,6 +176,10 @@ class InputWindow:
         return parts
 
     def documents(self, issue):
+        for text, evidence, _ in self.ranking_documents(issue):
+            yield text, evidence
+
+    def ranking_documents(self, issue):
         prefix = "passage: " if self.e5 else ""
         title = normalize(issue.title)
         offsets = self._offsets(title)
@@ -189,4 +193,5 @@ class InputWindow:
                     evidence = None
                     if allowed and display_excerpt(excerpt):
                         evidence = Evidence(kind, cid, url, lo + start, lo + end, excerpt)
-                    yield text, evidence
+                    location = (kind, cid, lo + start, lo + end)
+                    yield text, evidence, location
