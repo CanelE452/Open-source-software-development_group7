@@ -58,7 +58,7 @@ src/
 
 ## 실제 API 연동 테스트 및 확인 절차
 
-프론트엔드 대시보드와 FastAPI 백엔드(`/api`) 간의 전체 워크플로우(수집 → 저장·색인 → 검색/직접 조회 → 상세·요약 조회) 및 예외 상태 처리를 검증하는 절차입니다.
+프론트엔드 대시보드와 FastAPI 백엔드(`/api`) 간의 전체 워크플로우(수집 → 저장·색인 → 검색 → 상세·요약 조회) 및 예외 상태 처리를 검증하는 절차입니다.
 
 ### 1. 사전 준비 및 서버 실행 (프로젝트 루트 기준)
 
@@ -93,9 +93,8 @@ GitHub API 비인증 호출 제한(시간당 60회)과 수집 시간을 고려�
    * 상태 배지가 `queued → collecting → indexing → completed` 순으로 자동 갱신되는지 확인합니다.
    * 수집된 Issue 수, 댓글 수, `인덱싱: 완료` 여부(`progress.indexed`), 스냅샷 ID 및 수집 범위(`collection.scope`)가 화면에 정상 표시되는지 확인합니다.
 
-2. **이슈 검색 (`POST /api/search`) 또는 Issue 번호 직접 조회**
-   * **검색 모듈 연결 시**: 문제 설명(필수)과 오류 메시지·환경 정보(선택)를 입력하고 `hybrid` / `bm25` / `semantic` 방식별로 **[관련 Issue 검색]**을 실행해 대상 스냅샷 정보(`snapshot_id`, `scope.issue_count`)와 결과 카드(`score`, `score_type`, 상태 뱃지)를 확인합니다.
-   * **검색 모듈 미연결 시(`503 search_unavailable`)**: 하단의 **[Issue 번호로 바로 보기]** 입력칸에 실제 존재하는 Issue 번호를 입력하고 **[상세 & AI 요약 조회]**를 클릭해 다음 단계로 진입합니다.
+2. **이슈 검색 (`POST /api/search`)**
+   * 문제 설명(필수)과 오류 메시지·환경 정보(선택)를 입력하고 `hybrid` / `bm25` / `semantic` 방식별로 **[관련 Issue 검색]**을 실행해 대상 스냅샷 정보(`snapshot_id`, `scope.issue_count`)와 결과 카드(`score`, `score_type`, 상태 뱃지)를 확인합니다.
 
 3. **이슈 상세 조회 (`GET /api/repositories/{owner}/{repo}/issues/{number}`)**
    * 직전에 분석·검색한 저장소 경로(`currentRepository`)가 상세 화면 상단 및 API 요청 경로에 정확히 반영되는지 확인합니다.
