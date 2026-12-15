@@ -37,7 +37,7 @@ class OllamaSummaryBackend(SummaryBackend):
         try:
             result = summarize_issue(summary_input)
         except SummaryGenerationError:
-            logger.exception("Ollama 요약 생성에 실패했습니다.")
+            logger.warning("Ollama 요약 생성에 실패했습니다.")
             return SummaryResponse(
                 repository=issue.repository,
                 number=issue.number,

@@ -7,6 +7,7 @@ from backend.app.main import create_app
 from backend.app.schemas.search import SearchResponse, SearchResultItem
 from backend.app.schemas.summary import SummaryResponse, SummaryStatus
 from backend.app.api.backends import UnavailableSummaryBackend
+from backend.tests.conftest import page_response
 from backend.tests.conftest import comment, factory_for, issue, make_settings, pull_request
 
 
@@ -50,8 +51,7 @@ class FakeSummary:
 
 def _issue_pages(pages):
     def handler(request: httpx.Request) -> httpx.Response:
-        page = int(request.url.params.get("page", "1"))
-        return httpx.Response(200, json=pages.get(page, []))
+        return page_response(request, pages)
 
     return handler
 
@@ -62,8 +62,7 @@ def _detail_handler(issue_json, comment_pages, *, issue_status=200):
         if path == "/repos/o/r/issues/1":
             return httpx.Response(issue_status, json=issue_json)
         if path == "/repos/o/r/issues/1/comments":
-            page = int(request.url.params.get("page", "1"))
-            return httpx.Response(200, json=comment_pages.get(page, []))
+            return page_response(request, comment_pages)
         return httpx.Response(404, json={})
 
     return handler

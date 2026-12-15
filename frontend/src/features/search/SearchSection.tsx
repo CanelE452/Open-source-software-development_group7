@@ -1,20 +1,14 @@
-// frontend/src/features/search/SearchSection.tsx
-import React, { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SearchForm } from './SearchForm';
 import { JobProgress } from './JobProgress';
 import { SearchResults } from './SearchResults';
 import {
-  SearchIssuesRequest,
-  SearchIssuesResponse,
-  JobStatusResponse,
-  SearchIssueItem,
+  EmbeddingState, SearchIssuesRequest, SearchIssuesResponse, JobStatusResponse, SearchIssueItem,
 } from '../../types/api';
-import { analyzeRepository, getJobStatus, searchIssues } from '../../api/issueApi';
+import { analyzeRepository, cancelAnalysis, getJobStatus, searchIssues } from '../../api/issueApi';
 
 interface SearchSectionProps {
-  defaultRepository?: string;
-  onRepositoryChange?: (repository: string) => void;
-  onSelectIssue: (issue: SearchIssueItem, repository?: string) => void;
+  onSelectIssue: (issue: SearchIssueItem, repository: string) => void;
 }
 
 export const SearchSection: React.FC<SearchSectionProps> = ({
@@ -44,75 +38,23 @@ export const SearchSection: React.FC<SearchSectionProps> = ({
   // 저장소 분석 요청
   const handleAnalyzeRepo = async (repository: string) => {
     try {
-      setIsAnalyzing(true);
-      setAnalyzeError(null);
-      setJobStatus(null);
-      syncRepository(repository);
-
-      const res = await analyzeRepository({ repository });
-      setJobId(res.job_id);
-      setJobStatus({
-        job_id: res.job_id,
-        repository: res.repository,
-        state: res.state,
-        progress: {
-          collected_issues: 0,
-          collected_comments: 0,
-          indexed: false,
-        },
-        collection: null,
-        error: null,
-      });
-    } catch (err: unknown) {
-      setAnalyzeError(err instanceof Error ? err.message : '분석 요청 중 오류가 발생했습니다.');
-      setIsAnalyzing(false);
-    }
-  };
-
-  // Job Status Polling (1.5초 간격)
-  useEffect(() => {
-    if (!jobId) return;
-    let isCancelled = false;
-
-    const interval = setInterval(async () => {
-      try {
-        const status = await getJobStatus(jobId);
-        if (isCancelled) return;
-
-        setJobStatus(status);
-
-        if (['completed', 'partial', 'failed'].includes(status.state)) {
-          setIsAnalyzing(false);
-          clearInterval(interval);
+      const start = await analyzeRepository({ repository: repository.trim(), max_issues: limit });
+      const deadline = Date.now() + 300000;
+      while (id === generation.current && Date.now() < deadline) {
+        const status = await getJobStatus(start.job_id);
+        if (id !== generation.current) return;
+        setJob({ ...status, job_id: start.job_id });
+        if (status.state === 'failed') return;
+        if (status.state === 'completed' || status.state === 'partial') {
+          snapshot.current = status.collection?.snapshot_id;
+          setEmbedding(status.progress.embedding_state ?? 'not_ready');
+          return;
         }
-      } catch (err: unknown) {
-        if (isCancelled) return;
-        setAnalyzeError(
-          err instanceof Error ? err.message : '분석 진행 상태를 조회하는 중 오류가 발생했습니다.'
-        );
-        setIsAnalyzing(false);
-        clearInterval(interval);
+        await new Promise(resolve => setTimeout(resolve, 1200));
       }
-    }, 1500);
-
-    return () => {
-      isCancelled = true;
-      clearInterval(interval);
-    };
-  }, [jobId]);
-
-  // 이슈 검색 요청
-  const handleSearch = async (params: SearchIssuesRequest) => {
-    try {
-      setIsSearching(true);
-      setSearchError(null);
-      setSearchResponse(null);
-      syncRepository(params.repository);
-
-      const res = await searchIssues(params);
-      setSearchResponse(res);
-    } catch (err: unknown) {
-      setSearchError(err instanceof Error ? err.message : '검색 중 오류가 발생했습니다.');
+      if (id === generation.current) setAnalysisError('분석 상태 확인 시간이 지났습니다. 잠시 후 다시 확인하세요.');
+    } catch (err) {
+      if (id === generation.current) setAnalysisError(err instanceof Error ? err.message : '분석 요청에 실패했습니다.');
     } finally {
       setIsSearching(false);
     }
@@ -120,29 +62,18 @@ export const SearchSection: React.FC<SearchSectionProps> = ({
 
   return (
     <section>
-      <SearchForm
-        defaultRepository={activeRepository}
-        onAnalyzeRepo={handleAnalyzeRepo}
-        onSearch={handleSearch}
-        isAnalyzing={isAnalyzing}
-        isSearching={isSearching}
-      />
-
-      {analyzeError && (
-        <div
-          role="alert"
-          style={{
-            backgroundColor: '#fef2f2',
-            border: '1px solid #fecaca',
-            color: '#991b1b',
-            padding: '12px 16px',
-            borderRadius: '6px',
-            marginBottom: '16px',
-            fontSize: '14px',
-          }}
-        >
-          ❌ <strong>저장소 분석 오류:</strong> {analyzeError}
-        </div>
+      <SearchForm repository={repository} onRepositoryChange={resetRepository}
+        method={method} onMethodChange={setMethod} onEdit={resetSearch}
+        onAnalyzeRepo={analyze} onSearch={search} isAnalyzing={analyzing} isSearching={searching} />
+      {analysisError && <p role="alert">{analysisError}</p>}
+      <JobProgress jobStatus={job} embedding={preparing ? 'preparing' : embedding} />
+      {analyzing && job?.job_id && ['queued', 'collecting'].includes(job.state) && (
+        <button onClick={() => {
+          const id = generation.current;
+          cancelAnalysis(job.job_id!).catch(err => {
+            if (generation.current === id) setAnalysisError(err.message);
+          });
+        }}>수집 취소</button>
       )}
 
       <JobProgress jobStatus={jobStatus} />
@@ -177,12 +108,29 @@ export const SearchSection: React.FC<SearchSectionProps> = ({
         >
           🔍 관련 Issue를 검색 중입니다...
         </div>
-      ) : (
-        <SearchResults
-          searchResponse={searchResponse}
-          onSelectIssue={(issue) => onSelectIssue(issue, activeRepository)}
-        />
       )}
+      {searching && <p role="status">{preparing
+        ? '임베딩을 준비하고 있습니다. 첫 검색은 저장소 크기에 따라 몇 분 이상 걸릴 수 있습니다.'
+        : '관련 이슈를 검색하고 있습니다.'}</p>}
+      <SearchResults searchResponse={response}
+        onSelectIssue={item => onSelectIssue(item, response?.repository || normalized)} />
+      <details className="direct">
+        <summary>이슈 번호로 바로 보기</summary>
+        <form className="row" onSubmit={event => {
+          event.preventDefault();
+          if (!normalized) return;
+          const number = Number(directIssue);
+          onSelectIssue({
+            number, title: 'Issue #' + number, state: null,
+            html_url: 'https://github.com/' + normalized + '/issues/' + number, score: 0, score_type: '',
+          }, normalized);
+        }}>
+          <label>이슈 번호
+            <input type="number" required min={1} value={directIssue} onChange={e => setDirectIssue(e.target.value)} />
+          </label>
+          <button disabled={!normalized || !directIssue}>상세 보기</button>
+        </form>
+      </details>
     </section>
   );
-};
+}

@@ -45,9 +45,11 @@ with SQLiteRepository("data/database/issues.sqlite3") as repository:
 
 기본 모델은 [paraphrase-multilingual-MiniLM-L12-v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2), revision은 `e8f8c211226b894fcb81acc59f3b34ba3efd5f42`다. CPU에서 384차원 정규화 벡터를 생성하며 `trust_remote_code=False`로 로드한다. 다른 모델은 ID와 40자리 commit SHA를 함께 지정한다.
 
-첫 임베딩 요청에 모델을 내려받는다. 이후 `local_files_only=True`로 로컬 모델만 사용할 수 있다. 설치·모델 로드 실패는 오류로 반환한다. 기본 모델은 최대 128토큰까지만 읽으므로 긴 본문·댓글은 일부만 반영된다.
+첫 임베딩 요청에 모델을 내려받는다. 이후 `local_files_only=True`로 로컬 모델만 사용할 수 있다. 설치·모델 로드 실패는 오류로 반환한다. 서버의 `ISSUE_FINDER_EMBEDDING_MODEL`은 `minilm`(기본) 또는 `e5`를 지원한다. E5는 [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) 리비전 `614241f622f53c4eeff9890bdc4f31cfecc418b3`을 사용한다.
 
-문서 캐시는 SQLite에 저장하며 키는 모델 ID·revision·`SHA256(issue-text-v1 + NUL + 정규화 텍스트)`다. 제목·본문·ID순 댓글을 NFKC와 공백 정리 후 합친다. URL·수집 시각은 제외한다. 원문·모델·전처리가 바뀌면 다시 계산하고, 같은 텍스트는 스냅샷이 달라도 재사용한다. 질의 벡터는 매번 계산한다.
+- 제목·본문·댓글을 구분하고 Markdown 문단과 코드 블록 경계를 보존한다. 각 구간에 제목 앞 24토큰까지 붙이고 정규화한 입력을 실제 토크나이저로 확인한다. 특수 토큰 포함 MiniLM은 128, E5는 512토큰이다. E5에만 `query: `와 `passage: `를 붙인다. 긴 구간은 최대 16토큰을 겹쳐 나눈다.
+- 질의는 증상을 우선하고 남는 길이에 맞는 오류·환경 정보를 함께 쓴다. 전체 구간을 비교한 뒤 이슈별 최고 코사인 유사도를 사용한다. 질의 자체가 여러 창이면 창별 최고점의 평균으로 정렬하며 발췌는 가장 높은 쌍에서 가져온다. 혼합 순위는 이슈 단위로 합친다.
+- `passage-v2-title24-overlap16`, 입력 역할, 토큰 한도와 정규화된 입력의 해시를 모델명·리비전과 함께 SQLite 키로 쓴다. 이전 문서 캐시와 분리한다. 원문 위치는 현재 스냅샷에서 구성하고, 마지막으로 준비한 색인은 저장소·시점·내용 해시와 모델 설정이 일치할 때 재사용한다. 질의는 매번 계산한다.
 
 벡터 개수·차원·유한값·0벡터를 검사한다. 모델 가중치 변경 시 revision을, 전처리나 임베딩 정책 변경 시 전처리 버전을 갱신한다.
 

@@ -6,13 +6,9 @@
 
 from __future__ import annotations
 
-import httpx
 from fastapi import FastAPI, Request
 
-from backend.app.api.backends import (
-    SearchBackend,
-    SummaryBackend,
-)
+from backend.app.api.backends import SearchBackend, SummaryBackend
 from backend.app.api.jobs import GitHubClientFactory, JobStore
 from backend.app.api.sqlite_search import SQLiteSearchBackend
 from backend.app.api.summarization import OllamaSummaryBackend
@@ -23,15 +19,7 @@ from backend.app.integrations.github import GitHubClient
 def default_client_factory(settings: Settings) -> GitHubClientFactory:
     """실제 GitHub에 붙는 클라이언트 팩토리."""
 
-    def factory() -> GitHubClient:
-        client = httpx.Client(
-            base_url=settings.github_api_base,
-            headers=settings.github_headers(),
-            timeout=settings.request_timeout,
-        )
-        return GitHubClient(settings, client=client)
-
-    return factory
+    return lambda: GitHubClient(settings)
 
 
 def init_app_state(app: FastAPI, settings: Settings | None = None) -> None:
@@ -46,7 +34,7 @@ def init_app_state(app: FastAPI, settings: Settings | None = None) -> None:
     if not hasattr(state, "github_client_factory"):
         state.github_client_factory = default_client_factory(state.settings)
     if not hasattr(state, "search_backend"):
-        state.search_backend = SQLiteSearchBackend(state.settings.database_path)
+        state.search_backend = SQLiteSearchBackend(state.settings.database_path, state.settings.embedding_model)
     if not hasattr(state, "summary_backend"):
         state.summary_backend = OllamaSummaryBackend()
 

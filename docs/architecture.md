@@ -35,11 +35,11 @@ API 라우터는 HTTP 입력·출력과 오류를 담당한다. `collection/`은
 | ID | 엔드포인트 | 라우터 | 요청·응답 스키마 | 하위 호출 |
 |---|---|---|---|---|
 | A1 | `GET /api/health` | `api/routes/health.py` `health` | 없음 | 없음 |
-| A2 | `POST /api/repositories/analyze` | `api/routes/repositories.py` `analyze_repository` | `schemas/analysis.py` `AnalyzeRequest`·`AnalyzeResponse` | `collection/repository.py` `parse_repository` → `api/jobs.py` `JobStore.create` → (백그라운드) `run_analysis` → `collection/issues.py` `collect_issues` → `integrations/github.py` `GitHubClient.iter_issues` → `SearchBackend.index` (연결 시) |
+| A2 | `POST /api/repositories/analyze` | `api/routes/repositories.py` `analyze_repository` | `schemas/analysis.py` `AnalyzeRequest`·`AnalyzeResponse` | `collection/repository.py` `parse_repository` → `api/jobs.py` `JobStore.create` → (백그라운드) `run_analysis` → `collection/issues.py` `collect_issues` → `integrations/github.py` `GitHubClient.pages` → `SQLiteSearchBackend.index` |
 | A3 | `GET /api/repositories/jobs/{job_id}` | `api/routes/repositories.py` `get_job` | `schemas/analysis.py` `JobStatus`·`JobProgress`·`JobState`, `schemas/collection.py` `CollectionMetadata`·`CollectionScope` | `api/jobs.py` `JobStore.get` |
-| A4 | `POST /api/search` | `api/routes/search.py` `search_issues` | `schemas/search.py` `SearchRequest`·`SearchResponse`·`SearchResultItem` | `parse_repository` → `api/backends.py` `SearchBackend.search` (기본값 `UnavailableSearchBackend` → 503) |
-| A5 | `GET /api/repositories/{owner}/{repo}/issues/{number}` | `api/routes/repositories.py` `get_issue_detail` | `schemas/issues.py` `IssueDetailResponse`, `schemas/collection.py` `CollectedComment` | `parse_repository` → `collection/issue_detail.py` `collect_issue_detail` → `GitHubClient.get_issue`·`iter_comments` |
-| A6 | `POST /api/repositories/{owner}/{repo}/issues/{number}/summary` | `api/routes/repositories.py` `summarize_issue` | `schemas/summary.py` `SummaryRequest`·`SummaryResponse`·`SummarySection`·`Evidence` | `collect_issue_detail` → `api/backends.py` `SummaryBackend.summarize` (기본값 `UnavailableSummaryBackend` → 503) |
+| A4 | `POST /api/search` | `api/routes/search.py` `search_issues` | `schemas/search.py` `SearchRequest`·`SearchResponse`·`SearchResultItem` | `parse_repository` → `api/backends.py` `SearchBackend.search` (기본 `SQLiteSearchBackend`) |
+| A5 | `GET /api/repositories/{owner}/{repo}/issues/{number}` | `api/routes/repositories.py` `get_issue_detail` | `schemas/issues.py` `IssueDetailResponse`, `schemas/collection.py` `CollectedComment` | `parse_repository` → `collection/issue_detail.py` `collect_issue_detail` → `GitHubClient.get_issue`·`pages` |
+| A6 | `POST /api/repositories/{owner}/{repo}/issues/{number}/summary` | `api/routes/repositories.py` `summarize_issue` | `schemas/summary.py` `SummaryRequest`·`SummaryResponse`·`SummarySection`·`Evidence` | `collect_issue_detail` → `api/backends.py` `SummaryBackend.summarize` (기본 `OllamaSummaryBackend`) |
 
 라우터 등록은 `main.py` `create_app`, 의존성 주입은 `api/dependencies.py` `init_app_state`에서 한다.
 
@@ -48,20 +48,21 @@ API 라우터는 HTTP 입력·출력과 오류를 담당한다. `collection/`은
 | ID | API 함수 (`api/issueApi.ts`) | 호출 위치 | 표시 컴포넌트 | 타입 (`types/api.ts`) |
 |---|---|---|---|---|
 | A1 | `api/client.ts` `getHealth` | 호출 없음 | 없음 | `HealthResponse` |
-| A2 | `analyzeRepository` | `features/search/SearchSection.tsx` `handleAnalyzeRepo` (버튼: `SearchForm.tsx` `handleAnalyzeClick`) | 없음 | `AnalyzeRepoRequest`·`AnalyzeRepoResponse` |
-| A3 | `getJobStatus` | `SearchSection.tsx` 폴링 `useEffect` (1.5초) | `features/search/JobProgress.tsx` | `JobStatusResponse` |
-| A4 | `searchIssues` | `SearchSection.tsx` `handleSearch` (폼: `SearchForm.tsx` `handleSearchSubmit`) | `features/search/SearchResults.tsx` | `SearchIssuesRequest`·`SearchIssuesResponse`·`SearchIssueItem` |
+| A2 | `analyzeRepository` | `features/search/SearchSection.tsx` `analyze` | 없음 | `AnalyzeRepoRequest`·`AnalyzeRepoResponse` |
+| A3 | `getJobStatus` | `SearchSection.tsx` `analyze`에서 순차 조회 | `features/search/JobProgress.tsx` | `JobStatusResponse` |
+| A4 | `searchIssues` | `SearchSection.tsx` `search` | `features/search/SearchResults.tsx` | `SearchIssuesRequest`·`SearchIssuesResponse`·`SearchIssueItem` |
 | A5 | `getIssueDetail` | `features/issue-detail/IssueDetailSection.tsx` `fetchDetail` | `features/issue-detail/IssueBodyAndComments.tsx` | `IssueDetailResponse`·`IssueComment` |
 | A6 | `getIssueSummary` | `IssueDetailSection.tsx` `fetchSummary` | `features/issue-detail/SummaryDashboard.tsx` | `IssueSummaryResponse`·`SummaryField`·`EvidenceItem` |
 
 오류 응답은 `api/issueApi.ts` `handleResponse` 한 곳에서 처리하며, `400`·`503` 등 API 오류 시 Mock 데이터로 자동 대체하지 않고 오류 안내 배너를 표시한다. Mock 데이터(`api/fixtures/mockData.ts`)는 `VITE_USE_MOCK=true`일 때만 사용하며, 응답 형식을 바꾸면 `mockSearchResponse`·`mockIssueDetailResponse`·`mockIssueSummaryResponse`도 함께 고친다. 분석·검색(`SearchSection.tsx` `handleDirectIssueSubmit`)에 쓴 저장소는 `App.tsx`의 `currentRepository`로 상세 화면에 전달한다.
+
 
 ### 테스트
 
 | ID | 파일과 테스트 |
 |---|---|
 | A1 | `test_health.py` `test_health_reports_service_status` |
-| A2 | `test_api.py` `test_analyze_then_job_status_completes`·`test_analyze_indexes_when_search_available`·`test_analyze_rejects_invalid_repository`, `test_collection.py` `test_collect_issues_*` |
+| A2 | `test_api.py` `test_analyze_without_indexing_reports_failure`·`test_analyze_indexes_when_search_available`·`test_analyze_rejects_invalid_repository`, `test_collection.py` `test_collect_issues_*` |
 | A3 | `test_api.py` `test_job_not_found_returns_404` |
 | A4 | `test_api.py` `test_search_*` 6개 (422·400·503·정상) |
 | A5 | `test_api.py` `test_issue_detail_endpoint`·`test_issue_detail_not_found`, `test_collection.py` `test_collect_issue_detail_*` |

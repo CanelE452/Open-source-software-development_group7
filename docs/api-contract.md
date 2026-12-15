@@ -1,8 +1,7 @@
 # API 계약
 
 모든 경로에 `/api` 접두사가 붙는다. 경로나 필드를 바꾸면 이 문서와 `frontend/src/types/`도
-함께 수정한다. 검색 점수와 요약 생성 로직은 각 담당 모듈에서 구현하며, 아래는 API 입·출력
-형식이다. 검색·요약 API는 모듈을 연결하기 전에는 503을 돌려주며, 현재 기본 앱에는 두 모듈이 연결되어 있지 않다.
+함께 수정한다. 기본 앱은 SQLite 검색과 로컬 Ollama 요약을 각각 연결한다.
 
 ## 구현: 서버 상태
 
@@ -16,8 +15,7 @@
 
 ## 구현: 저장소 분석과 작업 상태
 
-`POST /api/repositories/analyze` → HTTP 202. 공개 저장소의 Issue 수집을 시작하고(검색 모듈이
-연결돼 있으면 색인까지) 작업 ID를 돌려준다.
+`POST /api/repositories/analyze` → HTTP 202. 공개 저장소의 열린 이슈와 닫힌 이슈를 최신 작성순으로 수집해 SQLite에 저장한다. 작업 ID로 진행 상황을 확인한다.
 
 요청:
 
@@ -40,14 +38,19 @@
   "job_id": "…",
   "repository": "owner/repo",
   "state": "completed",
-  "progress": {"collected_issues": 42, "collected_comments": 0, "indexed": false},
+  "progress": {"collected_issues": 42, "collected_comments": 2, "indexed": true,
+               "embedding_state": "not_ready", "issue_requests": 1, "comment_requests": 1,
+               "pages_fetched": 1, "raw_count": 50, "pull_requests_excluded": 8},
   "collection": {
     "repository": "owner/repo",
     "collected_at": "2026-10-29T00:00:00+00:00",
     "snapshot_id": "a1b2c3d4e5f60718",
     "scope": {
       "state": "all", "per_page": 100, "max_issues": 300,
-      "pages_fetched": 1, "issue_count": 42, "pull_requests_excluded": 8
+      "pages_fetched": 1, "issue_count": 42, "pull_requests_excluded": 8,
+      "raw_count": 50, "requests_made": 1, "duplicates": 0, "stop_reason": null,
+      "comment_requests": 1, "comment_count": 2, "expected_comments": 2,
+      "comment_status": "complete", "comment_stop_reason": null
     },
     "partial_collection": false,
     "notes": []
@@ -60,15 +63,22 @@
 
 `state`는 `queued | collecting | indexing | completed | partial | failed`. 부분 수집이면
 `partial`이며 `collection.notes`에 사유를 남긴다. 실패하면 `failed`이며 `error`에 사유를 담는다.
-수집 시각·범위·스냅샷 식별자는 항상 `collection`에 기록한다.
+`progress.indexed`는 SQLite 트랜잭션의 완료 여부다. 성공한 작업의 `collection.snapshot_id`를 검색에 사용한다. 실패 시 `collection`은 없을 수 있고 이전 스냅샷은 유지된다. 작업 상태는 프로세스를 재시작하면 사라진다.
+
+- `scope.requests_made`는 실패를 포함한 이슈 목록 요청 수, `pages_fetched`는 정상 응답 페이지 수다. `raw_count`는 마지막 페이지 전체를 포함하며 `pull_requests_excluded`와 `duplicates`를 제외한 고유 이슈를 `max_issues`까지 저장한다.
+- `comment_status`는 `none`(미수집), `partial`(일부), `complete`(댓글이 없는 경우 포함)다. 이전 형식은 `null`일 수 있다. `comment_count`는 실제 저장한 댓글 수다.
+- `stop_reason`과 `comment_stop_reason`에 이슈와 댓글 중단 사유를 구분한다. 수량·호출·시간 제한, 잘못된 다음 링크나 후속 요청 오류로 범위를 확인하지 못했으면 부분 수집이다. 정상 마지막 페이지에서 저장할 이슈가 없으면 빈 스냅샷을 저장한다.
+- `POST /api/repositories/jobs/{job_id}/cancel`은 대기·수집 중인 작업에 취소를 요청한다(202, 불가능하면 409). 다음 요청 전에 멈춘다. 확보한 이슈가 있으면 별도 부분본을 저장한다.
+- `progress.embedding_state` 및 검색 응답의 `embedding_state`는 `not_ready | preparing | ready | failed`다. 첫 의미·혼합 검색에서 모델을 로드하고 구간 벡터를 준비한다. 재시작하면 디스크 캐시를 확인할 때까지 미준비로 표시한다.
 
 ## 구현: 검색
 
-`POST /api/search` → HTTP 200. 검색 모듈 미연결 시 503(`search_unavailable`).
+`POST /api/search` → HTTP 200. 모델을 준비하거나 실행할 수 없으면 503(`search_unavailable`).
 
 ```json
 {
   "repository": "owner/repository",
+  "snapshot_id": "a1b2c3d4e5f60718",
   "problem": "관찰한 문제 상황",
   "error": "선택적 오류 메시지",
   "environment": "선택적 버전·환경",
@@ -77,30 +87,46 @@
 }
 ```
 
-`problem`은 필수, `method`는 `bm25 | semantic | hybrid`, `top_k`는 1~20. 응답에는 Issue
+`problem`은 필수, `method`는 `bm25 | semantic | hybrid`, `top_k`는 1~20 사이의 정수이며 기본값은 5다. 문자열, 실수, 불리언은 422로 거부한다. 응답에는 Issue
 번호·제목·원문 URL·점수와 점수 종류를 넣고, 검색한 스냅샷 정보를 함께 제공한다. 검색 점수는
 중복 확률이나 해결 성공률로 표현하지 않는다.
+
+- 서버는 방식 생략 시 `hybrid`, 화면은 기본 `semantic`을 사용한다. `error`, `environment`, `snapshot_id`는 선택 사항이다. 시점 생략 시 해당 저장소의 가장 최근 수집본(부분본 포함)을 사용한다. 지정한 시점이 없거나 저장소가 다르면 404다.
+- `score_type`은 요청 방식이다. `score_kind`는 각각 `bm25`, `cosine`, `rrf`다. `model`은 의미·혼합 검색에 사용한 `model_id`와 `model_revision`을 담는다.
+- `evidence`는 실제 선택한 제목(`title`), 본문(`issue_body`), 댓글(`comment`)의 `excerpt`와 원문 URL을 담는다. `start`부터 `end` 직전까지의 원문 유니코드 코드 포인트 범위다. 짧은 발췌의 `before`·`after`는 읽기용 주변 문장이다. 댓글은 `comment_id`와 해당 댓글 링크를 함께 반환한다.
+- 스냅샷이 없으면 200, `results: []`, `snapshot_id`·`collected_at`·`scope`가 모두 `null`이다. 범위가 없는 CLI 자료는 `scope`만 `null`일 수 있다. 일치하는 문서가 없어도 시점과 부분 수집 표시를 유지한다.
+
+다음은 형식 예시다.
 
 ```json
 {
   "repository": "owner/repository",
   "method": "hybrid",
+  "embedding_state": "ready",
+  "model": {"model_id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            "model_revision": "e8f8c211226b894fcb81acc59f3b34ba3efd5f42"},
   "results": [
-    {"number": 47752, "title": "…", "html_url": "https://github.com/…",
-     "score": 0.87, "score_type": "hybrid", "state": "closed"}
+    {"number": 7, "title": "App freezes", "html_url": "https://github.com/owner/repository/issues/7",
+     "score": 0.0328, "score_type": "hybrid", "score_kind": "rrf", "state": "closed",
+     "evidence": {"source_type": "title", "comment_id": null, "excerpt": "App freezes",
+                  "start": 0, "end": 11, "url": "https://github.com/owner/repository/issues/7",
+                  "before": "", "after": ""}}
   ],
   "snapshot_id": "a1b2c3d4e5f60718",
   "collected_at": "2026-10-29T00:00:00+00:00",
   "partial_collection": false,
   "scope": {"state": "all", "per_page": 100, "max_issues": 300,
-            "pages_fetched": 1, "issue_count": 42, "pull_requests_excluded": 8}
+            "pages_fetched": 1, "issue_count": 42, "pull_requests_excluded": 8,
+      "raw_count": 50, "requests_made": 1, "duplicates": 0, "stop_reason": null,
+      "comment_requests": 1, "comment_count": 2, "expected_comments": 2,
+      "comment_status": "complete", "comment_stop_reason": null}
 }
 ```
 
 ## 구현: Issue 상세
 
 `GET /api/repositories/{owner}/{repo}/issues/{number}` → HTTP 200. 선택한 Issue의 본문·댓글·
-원문 링크를 수집해 돌려준다. PR 번호나 없는 Issue는 404.
+원문 링크를 GitHub에서 새로 조회한다. 검색 시점의 댓글에는 영향을 주지 않는다. PR 번호나 없는 Issue는 404.
 
 ```json
 {
@@ -127,7 +153,7 @@
 ## 구현: 요약
 
 `POST /api/repositories/{owner}/{repo}/issues/{number}/summary` → HTTP 200. 원문을 수집한 뒤
-요약 모듈에 넘긴다. 요약 모듈 미연결 시 503(`summary_unavailable`).
+로컬 Ollama에 요약을 요청한다. 연결 오류·시간 초과·형식 오류는 `status: failed`, 근거가 없으면 `insufficient_evidence`다.
 
 요약은 `problem`, `conditions`, `solution`, `discussion`, `follow_up`, `unknowns` 항목을
 사용한다. 각 항목에는 `text`와 `evidence`가 있다. 근거는 원문 `url`과 짧은 `excerpt`를 함께
@@ -167,11 +193,11 @@
 | `not_found` | 404 | 저장소·Issue 없음 또는 PR 번호 |
 | `rate_limited` | 429 | GitHub 호출 제한(`detail.retry_after` 초) |
 | `upstream_unavailable` | 502 | GitHub 네트워크·서버 오류 |
-| `search_unavailable` | 503 | 검색 모듈 미연결 |
+| `search_unavailable` | 503 | 검색 모델 준비·실행 실패 |
 | `summary_unavailable` | 503 | 요약 모듈 미연결 |
+
+`snapshot_not_found`는 404, 그 밖의 GitHub 요청 실패(`github_error`)는 502, SQLite 조회 실패(`internal_error`)는 500이다. 수집 작업 중 발생한 오류는 작업 상태의 `error`에서 확인한다.
 
 ## 모듈 연결점
 
-API는 검색·요약을 직접 구현하지 않고 연결점(포트, `backend/app/api/backends.py`)에만 의존한다. 담당 모듈이 `SearchBackend`·`SummaryBackend`를 구현해 `app.state`에 주입하면 해당 API가 동작한다. 현재는 주입하지 않아 두 API 모두 503을 돌려주며, 수집·상세 API는 독립적으로 쓸 수 있다.
-
-`SearchEngine`은 이 연결점과 시그니처가 달라 연결 어댑터가 필요하고, 수집 모듈의 `snapshot_id`와 저장 모듈의 스냅샷 ID도 아직 연결하지 않았다.
+`api/dependencies.py`에서 `SQLiteSearchBackend`와 `OllamaSummaryBackend`를 주입한다. `app.state`에 이미 등록한 테스트용 객체를 유지한다.

@@ -1,8 +1,15 @@
 # SQLite 저장·검색
 
-[이슈 #2](https://github.com/CanelE452/Open-source-software-development_group7/issues/2)의 김민재 담당 구현이다. SQLite에 Issue·댓글을 스냅샷으로 저장하고 BM25·Semantic·Hybrid 검색과 비교 CLI를 제공한다. GitHub 수집과 검색 HTTP API는 별도 모듈에서 연결한다.
+[이슈 #2](https://github.com/CanelE452/Open-source-software-development_group7/issues/2)의 김민재 담당 구현이다. SQLite에 Issue·댓글을 스냅샷으로 저장하고 BM25·Semantic·Hybrid 검색과 비교 CLI를 제공한다. GitHub 수집과 검색 HTTP API는 `SQLiteSearchBackend`로 연결한다.
 
-## 실행
+## 화면에서 검색하기
+
+[프로젝트 실행 방법](../README.md)에 따라 백엔드와 프런트를 켜고 `http://127.0.0.1:5173`에서 저장소를 지정한다. 처음에는 **저장소 분석 시작**을 누른다. 저장이 끝나면 오류 문구 없이 한국어 증상만 입력하고 **관련 이슈 검색**을 누른다. 다음 실행부터는 같은 DB에서 바로 검색할 수 있다.
+
+- 서버의 `ISSUE_FINDER_DB_PATH` 기본값은 `data/database/issues.sqlite3`다. 첫 의미 검색은 모델 다운로드와 구간별 벡터 생성으로 시간이 걸린다. 검색 모델이 없으면 BM25를 직접 선택할 수 있다.
+- 처음 검색한 시점에 고정된다. 범위를 넓히려면 최대 이슈 수를 늘려 다시 분석한다. 페이지 예산과 남은 GitHub 요청 수에 따라 일부만 저장될 수 있다. 원문 확인에는 Ollama가 필요 없다.
+
+## CLI 실행
 
 Python 3.12 이상을 사용한다. 저장소 루트의 PowerShell에서 실행하며, 기존 `.venv`가 있으면 생성 명령을 생략한다.
 
@@ -56,7 +63,7 @@ Semantic·Hybrid를 사용하려면 선택 의존성을 설치한다.
 }
 ```
 
-API에서는 `SearchEngine.search(repository, problem, error=..., environment=..., method=..., top_k=..., snapshot_id=...)`를 호출한다. `to_dict()`는 검색 결과와 스냅샷 메타데이터, 모델 정보를 반환한다. 입력 조건은 [검색 모듈](../backend/app/search/README.md), HTTP 형식은 [API 계약](api-contract.md)을 따른다. HTTP 라우터(`POST /api/search`)는 `SearchBackend` 연결점을 통해 호출하며, `SearchEngine`을 이 연결점에 맞추는 어댑터는 아직 없어 기본 상태에서는 503을 반환한다.
+API에서는 `SearchEngine.search(repository, problem, error=..., environment=..., method=..., top_k=..., snapshot_id=...)`를 호출한다. `to_dict()`는 검색 결과와 스냅샷 메타데이터, 모델 정보를 반환한다. 입력 조건은 [검색 모듈](../backend/app/search/README.md), HTTP 형식은 [API 계약](api-contract.md)을 따른다. `POST /api/search`에서 `snapshot_id`를 생략하면 최신 수집 시점을 조회한다. 제목·본문·댓글별 원문 발췌와 링크가 함께 반환된다.
 
 ## 테스트와 평가
 

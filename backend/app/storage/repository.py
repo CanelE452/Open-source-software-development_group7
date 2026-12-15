@@ -58,13 +58,15 @@ class SQLiteRepository:
         self._lock = RLock()
         if str(db_path) != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._connection = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._connection = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
         version = self._connection.execute("PRAGMA user_version").fetchone()[0]
         if version not in {0, 1}:
             self._connection.close()
             raise ValueError(f"unsupported SQLite schema version: {version}")
+        if version == 1:
+            return
         with self._connection:
             self._connection.executescript(
                 """
@@ -225,11 +227,8 @@ class SQLiteRepository:
             ).fetchone()
             return self._snapshot(row) if row is not None else None
 
-    def _issue(self, row: sqlite3.Row) -> Issue:
-        comment_rows = self._connection.execute(
-            "SELECT * FROM comments WHERE snapshot_id = ? AND issue_number = ? ORDER BY position",
-            (row["snapshot_id"], row["number"]),
-        ).fetchall()
+    @staticmethod
+    def _issue(row: sqlite3.Row, comment_rows: list[sqlite3.Row]) -> Issue:
         comments = tuple(
             Comment(item["id"], item["body"], item["url"], item["author"], item["created_at"])
             for item in comment_rows
@@ -244,7 +243,13 @@ class SQLiteRepository:
             rows = self._connection.execute(
                 "SELECT * FROM issues WHERE snapshot_id = ? ORDER BY number", (snapshot_id,)
             ).fetchall()
-            return [self._issue(row) for row in rows]
+            comments: dict[int, list[sqlite3.Row]] = {}
+            for item in self._connection.execute(
+                "SELECT * FROM comments WHERE snapshot_id = ? ORDER BY issue_number, position",
+                (snapshot_id,),
+            ):
+                comments.setdefault(item["issue_number"], []).append(item)
+            return [self._issue(row, comments.get(row["number"], [])) for row in rows]
 
     def get_issue(self, snapshot_id: str, number: int) -> Issue | None:
         with self._lock:
@@ -252,7 +257,33 @@ class SQLiteRepository:
             row = self._connection.execute(
                 "SELECT * FROM issues WHERE snapshot_id = ? AND number = ?", (snapshot_id, number)
             ).fetchone()
-            return self._issue(row) if row is not None else None
+            if row is None:
+                return None
+            comments = self._connection.execute(
+                "SELECT * FROM comments WHERE snapshot_id = ? AND issue_number = ? ORDER BY position",
+                (snapshot_id, number),
+            ).fetchall()
+            return self._issue(row, comments)
+
+    def get_embeddings(self, model_id: str, revision: str, hashes: list[str]) -> dict[str, list[float]]:
+        vectors = {}
+        with self._lock:
+            for start in range(0, len(hashes), 500):
+                keys = hashes[start:start + 500]
+                placeholders = ",".join("?" for _ in keys)
+                rows = self._connection.execute(
+                    "SELECT text_hash, vector FROM embedding_cache WHERE model_id=? AND model_revision=? "
+                    f"AND text_hash IN ({placeholders})", (model_id, revision, *keys),
+                )
+                vectors.update((row[0], _vector(json.loads(row[1]))) for row in rows)
+        return vectors
+
+    def put_embeddings(self, model_id: str, revision: str, vectors: dict[str, list[float]]) -> None:
+        with self._lock, self._connection:
+            self._connection.executemany(
+                "INSERT OR IGNORE INTO embedding_cache VALUES (?, ?, ?, ?)",
+                ((model_id, revision, key, _json(_vector(v))) for key, v in vectors.items()),
+            )
 
     def get_embedding(self, model_id: str, model_revision: str, text_hash: str) -> list[float] | None:
         with self._lock:

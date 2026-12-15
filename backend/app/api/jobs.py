@@ -27,6 +27,7 @@ class JobStore:
     def __init__(self) -> None:
         self._jobs: dict[str, JobStatus] = {}
         self._lock = Lock()
+        self._cancelled: set[str] = set()
 
     def create(self, repository: str) -> JobStatus:
         job_id = uuid.uuid4().hex
@@ -45,12 +46,25 @@ class JobStore:
 
     def get(self, job_id: str) -> JobStatus | None:
         with self._lock:
-            return self._jobs.get(job_id)
+            job = self._jobs.get(job_id)
+            return job.model_copy(deep=True) if job else None
+
+    def cancel(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.state not in (JobState.queued, JobState.collecting):
+                return False
+            self._cancelled.add(job_id)
+            return True
+
+    def cancelled(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._cancelled
 
     def save(self, job: JobStatus) -> None:
         job.updated_at = utc_now_iso()
         with self._lock:
-            self._jobs[job.job_id] = job
+            self._jobs[job.job_id] = job.model_copy(deep=True)
 
 
 def run_analysis(
@@ -80,11 +94,20 @@ def run_analysis(
         job_store.save(job)
 
         client = client_factory()
-        result = collect_issues(
-            client, owner, repo, settings=settings, max_issues=max_issues
-        )
+        client.cancelled = lambda: job_store.cancelled(job_id)
+        try:
+            result = collect_issues(
+                client, owner, repo, settings=settings, max_issues=max_issues
+            )
+        finally:
+            job.progress.issue_requests = client.issue_requests
+            job.progress.comment_requests = client.comment_requests
+            job.progress.pages_fetched = client.pages_fetched
+            job.progress.raw_count = client.raw_count
+            job.progress.pull_requests_excluded = client.pr_count
         job.collection = result.metadata
         job.progress.collected_issues = len(result.issues)
+        job.progress.collected_comments = result.metadata.scope.comment_count
 
         if not search_backend.available:
             raise BackendUnavailable("search", "검색 백엔드가 연결되어 있지 않습니다.")
