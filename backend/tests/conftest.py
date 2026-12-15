@@ -78,3 +78,15 @@ def comment(cid: int) -> dict:
         "user": {"login": "bob"},
         "created_at": "2026-01-03T00:00:00Z",
     }
+
+
+def page_response(request, pages):
+    page = int(request.url.params.get("page", "1"))
+    data = pages.get(page, [])
+    if isinstance(data, int):
+        return httpx.Response(data, json={})
+    headers = {}
+    if page + 1 in pages:
+        url = request.url.copy_set_param("page", page + 1)
+        headers["Link"] = f'<{url}>; rel="next"'
+    return httpx.Response(200, json=data, headers=headers)

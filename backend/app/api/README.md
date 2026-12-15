@@ -12,6 +12,6 @@ HTTP 요청 검증, 응답, 오류 처리를 담당한다. 엔드포인트는 `r
 
 ## 모듈 연결
 
-검색·요약은 `backends.py`의 `SearchBackend`·`SummaryBackend`에만 의존한다. 구현을 `app.state`에 주입하기 전에는 `Unavailable*Backend`가 503을 반환하며, 수집·Issue 상세 API는 독립적으로 동작한다. 분석 작업 상태는 `jobs.py`의 메모리 저장소에 두므로 서버를 다시 시작하면 사라진다. 도메인 예외는 `errors.py`에서 공통 오류 응답으로 바꾼다.
+`dependencies.py`에서 `SQLiteSearchBackend`와 `OllamaSummaryBackend`를 등록한다. 작업 상태는 `jobs.py`의 메모리에 두며, 저장한 스냅샷은 서버 재시작 후에도 검색할 수 있다. 도메인 오류는 `errors.py`에서 변환한다.
 
 API를 변경할 때는 [`docs/api-contract.md`](../../../docs/api-contract.md)와 프런트엔드 타입을 함께 수정한다.

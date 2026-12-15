@@ -27,6 +27,15 @@ export interface CollectionScope {
   pages_fetched: number;
   issue_count: number;
   pull_requests_excluded: number;
+  requests_made?: number;
+  raw_count?: number;
+  duplicates?: number;
+  stop_reason?: string | null;
+  comment_requests?: number;
+  comment_count?: number;
+  expected_comments?: number;
+  comment_status?: 'none' | 'partial' | 'complete' | null;
+  comment_stop_reason?: string | null;
 }
 
 // 2. 수집 시작 (POST /api/repositories/analyze)
@@ -42,6 +51,8 @@ export interface AnalyzeRepoResponse {
 }
 
 // 3. 분석 진행 상태 (GET /api/repositories/jobs/{job_id})
+export type EmbeddingState = 'not_ready' | 'preparing' | 'ready' | 'failed';
+
 export interface JobStatusResponse {
   job_id?: string;
   repository?: string;
@@ -49,13 +60,19 @@ export interface JobStatusResponse {
   progress: {
     collected_issues: number;
     collected_comments: number;
-    indexed: boolean; // [수정] number -> boolean
+    indexed: boolean;
+    issue_requests?: number;
+    comment_requests?: number;
+    pages_fetched?: number;
+    raw_count?: number;
+    pull_requests_excluded?: number;
+    embedding_state?: EmbeddingState;
   };
   collection: {
     repository?: string;
     snapshot_id: string;
     collected_at: string;
-    scope: CollectionScope; // [수정] string -> CollectionScope 객체
+    scope: CollectionScope;
     partial_collection: boolean;
     notes: string[]; // [수정] string -> string[]
   } | null;
@@ -70,7 +87,8 @@ export interface JobStatusResponse {
 // 4. 이슈 검색 (POST /api/search)
 export interface SearchIssuesRequest {
   repository: string;
-  problem: string; // 필수
+  problem: string;
+  snapshot_id?: string;
   error?: string;
   environment?: string;
   method: 'bm25' | 'semantic' | 'hybrid';
@@ -83,26 +101,39 @@ export interface SearchIssueItem {
   html_url: string;
   score: number;
   score_type: string;
-  state: string;
+  state: string | null;
+  score_kind?: 'cosine' | 'bm25' | 'rrf' | null;
+  evidence?: {
+    source_type: 'title' | 'issue_body' | 'comment';
+    comment_id: number | null;
+    url: string;
+    excerpt: string;
+    before?: string;
+    after?: string;
+    start: number;
+    end: number;
+  } | null;
 }
 
 export interface SearchIssuesResponse {
   repository?: string;
   method?: 'bm25' | 'semantic' | 'hybrid';
+  model?: { model_id: string; model_revision: string } | null;
   results: SearchIssueItem[];
-  snapshot_id: string;
-  collected_at: string;
+  snapshot_id: string | null;
+  collected_at: string | null;
   partial_collection: boolean;
-  scope: CollectionScope; // [수정] string -> CollectionScope 객체
+  scope: CollectionScope | null;
+  embedding_state?: EmbeddingState;
 }
 
 // 5. 이슈 상세 (GET /api/repositories/{owner}/{repo}/issues/{number})
 export interface IssueComment {
-  id: number;
-  html_url: string;
-  body: string;
-  author: string;
-  created_at: string;
+  id: number | null;
+  html_url: string | null;
+  body: string | null;
+  author: string | null;
+  created_at: string | null;
 }
 
 export interface IssueDetailResponse {
@@ -111,10 +142,10 @@ export interface IssueDetailResponse {
   title: string;
   html_url: string;
   state: string;
-  body: string;
-  author: string;
-  created_at?: string;
-  updated_at?: string;
+  body: string | null;
+  author: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
   comments: IssueComment[];
   comment_count: number;
   collected_at?: string;
@@ -127,7 +158,7 @@ export interface EvidenceItem {
   url: string;
   excerpt: string;
   source_type: 'issue_body' | 'comment'; // [수정] string 제거
-  comment_id?: number;
+  comment_id?: number | null;
 }
 
 export interface SummaryField {

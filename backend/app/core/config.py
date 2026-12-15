@@ -77,6 +77,10 @@ class Settings:
     ollama_base_url: str
     ollama_model: str
     database_path: Path = DEFAULT_DATABASE_PATH
+    issue_pages: int = 50
+    comment_pages: int = 12
+    collection_timeout: float = 180.0
+    embedding_model: str = "minilm"
 
     def github_headers(self) -> dict[str, str]:
         """GitHub REST API 요청 공통 헤더. 토큰이 있으면 인증을 추가한다."""
@@ -103,9 +107,13 @@ def get_settings() -> Settings:
         github_api_version=os.getenv("GITHUB_API_VERSION", "2022-11-28"),
         user_agent=os.getenv("GITHUB_USER_AGENT", "issue-finder"),
         request_timeout=_float_env("GITHUB_TIMEOUT", 30.0),
-        per_page=min(_int_env("GITHUB_PER_PAGE", 100), 100),
-        max_issues=_int_env("COLLECTION_MAX_ISSUES", 300),
-        max_comments=_int_env("COLLECTION_MAX_COMMENTS", 300),
+        per_page=max(1, min(_int_env("GITHUB_PER_PAGE", 100), 100)),
+        max_issues=max(1, min(2000, _int_env("COLLECTION_MAX_ISSUES", 300))),
+        issue_pages=max(1, _int_env("COLLECTION_ISSUE_PAGES", 50)),
+        comment_pages=max(0, _int_env("COLLECTION_COMMENT_PAGES", 12)),
+        embedding_model=os.getenv("ISSUE_FINDER_EMBEDDING_MODEL", "minilm").strip().lower(),
+        collection_timeout=max(1.0, _float_env("COLLECTION_TIMEOUT", 180.0)),
+        max_comments=max(0, _int_env("COLLECTION_MAX_COMMENTS", 300)),
         ollama_base_url=(
             os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
             or "http://127.0.0.1:11434"

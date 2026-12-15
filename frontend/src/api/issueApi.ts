@@ -18,7 +18,7 @@ import {
 const API_BASE = '/api';
 
 // 명시적으로 VITE_USE_MOCK=true를 설정한 경우에만 Mock 데이터 반환 (기본값: 실제 API 모드)
-const USE_MOCK =
+export const USE_MOCK =
   (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_USE_MOCK === 'true';
 
 function formatErrorMessage(status: number, errorData: unknown): string {
@@ -27,7 +27,7 @@ function formatErrorMessage(status: number, errorData: unknown): string {
   if (domainError?.code) {
     switch (domainError.code) {
       case 'search_unavailable':
-        return `검색 모듈이 연결되지 않았습니다. (${domainError.message || '503 search_unavailable'})`;
+        return `의미 검색을 실행할 수 없습니다. (${domainError.message || '503 search_unavailable'})`;
       case 'summary_unavailable':
         return `요약 서버가 연결되지 않았습니다. (${domainError.message || '503 summary_unavailable'})`;
       case 'upstream_unavailable':
@@ -40,7 +40,7 @@ function formatErrorMessage(status: number, errorData: unknown): string {
   }
 
   if (status === 503) {
-    return '백엔드 기능 모듈이 아직 연결되지 않았습니다. (HTTP 503)';
+    return '서버에서 요청을 처리할 수 없습니다. (HTTP 503)';
   }
 
   // FastAPI 기본 422 검증 오류 등 detail 필드 처리
@@ -65,7 +65,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
 
   try {
-    response = await fetch(url, init);
+    response = await fetch(url, { signal: AbortSignal.timeout(30000), ...init });
   } catch {
     throw new Error(
       '백엔드 서버에 연결할 수 없습니다. 서버 실행 상태와 네트워크 연결을 확인해 주세요.'
@@ -121,13 +121,15 @@ export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
 
 // 3. POST /api/search (검색)
 export async function searchIssues(
-  data: SearchIssuesRequest
+  data: SearchIssuesRequest,
+  signal?: AbortSignal
 ): Promise<SearchIssuesResponse> {
   if (USE_MOCK) {
     return mockSearchResponse;
   }
 
   return requestJson<SearchIssuesResponse>(`${API_BASE}/search`, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -138,14 +140,15 @@ export async function searchIssues(
 export async function getIssueDetail(
   owner: string,
   repo: string,
-  number: number
+  number: number,
+  signal?: AbortSignal
 ): Promise<IssueDetailResponse> {
   if (USE_MOCK) {
     return mockIssueDetailResponse;
   }
 
   return requestJson<IssueDetailResponse>(
-    `${API_BASE}/repositories/${owner}/${repo}/issues/${number}`
+    `${API_BASE}/repositories/${owner}/${repo}/issues/${number}`, { signal: signal ?? AbortSignal.timeout(30000) }
   );
 }
 
@@ -153,7 +156,8 @@ export async function getIssueDetail(
 export async function getIssueSummary(
   owner: string,
   repo: string,
-  number: number
+  number: number,
+  signal?: AbortSignal
 ): Promise<IssueSummaryResponse> {
   if (USE_MOCK) {
     return mockIssueSummaryResponse;
@@ -161,6 +165,15 @@ export async function getIssueSummary(
 
   return requestJson<IssueSummaryResponse>(
     `${API_BASE}/repositories/${owner}/${repo}/issues/${number}/summary`,
-    { method: 'POST' }
+    { method: 'POST', signal: signal ?? AbortSignal.timeout(310000) }
   );
+}
+
+
+export async function cancelAnalysis(jobId: string): Promise<void> {
+  if (!USE_MOCK) {
+    await requestJson(API_BASE + '/repositories/jobs/' + encodeURIComponent(jobId) + '/cancel', {
+      method: 'POST',
+    });
+  }
 }

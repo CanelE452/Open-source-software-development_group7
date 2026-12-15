@@ -1,102 +1,79 @@
-// frontend/src/features/search/SearchResults.tsx
-import React from 'react';
-import { SearchIssuesResponse, SearchIssueItem } from '../../types/api';
+import { SearchIssuesResponse, SearchIssueItem, CollectionScope } from '../../types/api';
+
+export function Scope({ scope }: { scope: CollectionScope | null }) {
+  if (!scope) return <span>수집 범위 정보 없음</span>;
+  const comments = scope.comment_status;
+  return (
+    <span>
+      이슈 {scope.issue_count}건 · PR {scope.pull_requests_excluded}건 제외
+      {comments && <> · 댓글 {scope.comment_count}/{scope.expected_comments}건
+        {' '}({{ none: '미수집', partial: '일부 수집', complete: '완료' }[comments]})</>}
+    </span>
+  );
+}
 
 interface SearchResultsProps {
   searchResponse: SearchIssuesResponse | null;
   onSelectIssue: (issue: SearchIssueItem) => void;
 }
 
-export const SearchResults: React.FC<SearchResultsProps> = ({
-  searchResponse,
-  onSelectIssue,
-}) => {
+const methods = { semantic: '의미 검색', bm25: '단어 일치', hybrid: '혼합 검색' };
+const scores = { cosine: '코사인 유사도', bm25: 'BM25 점수', rrf: 'RRF 순위 점수' };
+
+export function SearchResults({ searchResponse, onSelectIssue }: SearchResultsProps) {
   if (!searchResponse) return null;
-
-  const { results, snapshot_id, collected_at, partial_collection, scope } = searchResponse;
-
-  const snapshotInfo = (
-    <div style={{ fontSize: '12px', color: '#64748b', marginBottom: '12px' }}>
-      스냅샷: <code>{snapshot_id}</code> · 대상 Issue {scope.issue_count}건 (수집: {new Date(collected_at).toLocaleString()})
-    </div>
-  );
-
-  if (results.length === 0) {
-    return (
-      <div style={{ padding: '24px', textAlign: 'center', color: '#64748b', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
-        <p style={{ margin: '0 0 8px 0', fontWeight: 500 }}>검색 조건과 일치하는 관련 Issue를 찾지 못했습니다.</p>
-        {snapshotInfo}
-      </div>
-    );
-  }
+  const { results, snapshot_id, collected_at, partial_collection, scope, method } = searchResponse;
+  if (!snapshot_id) return <p role="status">저장한 이슈가 없습니다. 먼저 저장소 분석을 시작하세요.</p>;
 
   return (
-    <div>
-      <h3>2. 검색 결과 ({results.length}건)</h3>
-      {snapshotInfo}
-
-      {partial_collection && (
-        <span style={{ fontSize: '12px', color: '#b45309', display: 'block', marginBottom: '12px' }}>
-          * 부분 수집된 스냅샷 기준 검색 결과입니다.
-        </span>
-      )}
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        {results.map((item) => {
-          const isOpen = item.state === 'open';
-          return (
-            <div
-              key={item.number}
-              style={{
-                border: '1px solid #e2e8f0',
-                borderRadius: '6px',
-                padding: '12px 16px',
-                backgroundColor: '#fff',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontWeight: 'bold', color: '#2563eb' }}>#{item.number}</span>
-                  <span
-                    style={{
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      padding: '2px 6px',
-                      borderRadius: '4px',
-                      backgroundColor: isOpen ? '#dcfce7' : '#f3e8ff',
-                      color: isOpen ? '#166534' : '#6b21a8',
-                    }}
-                  >
-                    {item.state}
-                  </span>
-                </div>
-                <span style={{ fontSize: '12px', backgroundColor: '#f1f5f9', padding: '2px 8px', borderRadius: '4px' }}>
-                  점수: {item.score.toFixed(3)} ({item.score_type})
-                </span>
-              </div>
-
-              <h4 style={{ margin: '8px 0' }}>{item.title}</h4>
-
-              <div style={{ display: 'flex', gap: '12px', marginTop: '12px' }}>
-                <button
-                  onClick={() => onSelectIssue(item)}
-                  style={{ padding: '6px 12px', backgroundColor: '#0f172a', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
-                >
-                  상세 & AI 요약 보기
-                </button>
-                <a
-                  href={item.html_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ fontSize: '14px', color: '#64748b', textDecoration: 'underline', alignSelf: 'center' }}
-                >
-                  GitHub 원문 ↗
-                </a>
-              </div>
-            </div>
-          );
-        })}
+    <section aria-label="검색 결과">
+      <h2>{method && methods[method]} 결과 {results.length}건</h2>
+      {partial_collection && <p className="warning">
+        일부 수집된 자료에서 검색했습니다. {scope?.stop_reason} {scope?.comment_stop_reason}
+      </p>}
+      <div className="hint">
+        <Scope scope={scope} />
+        {collected_at && <> · {new Date(collected_at).toLocaleString()} 수집</>}
+        {searchResponse.model && <div>검색 모델 {searchResponse.model.model_id}</div>}
+        <div>스냅샷 <code>{snapshot_id}</code></div>
       </div>
-    </div>
+      {results.length === 0 && <p role="status">{scope?.issue_count === 0
+        ? '이 스냅샷에 수집된 이슈가 없습니다.'
+        : '검색 조건과 일치하는 이슈가 없습니다. 다른 표현이나 검색 방식을 시도하세요.'}</p>}
+      {results.map(item => {
+        const ev = item.evidence;
+        const kind = item.score_kind ?? (item.score_type === 'semantic' ? 'cosine' :
+          item.score_type === 'hybrid' ? 'rrf' : 'bm25');
+        return (
+          <article key={item.number} data-number={item.number}>
+            <div className="row">
+              <strong>#{item.number}</strong>
+              <span className={'state ' + item.state}>{item.state ?? '상태 미상'}</span>
+              <span className="score">{scores[kind]} <b>{item.score.toFixed(4)}</b></span>
+            </div>
+            <h3>{item.title}</h3>
+            {ev && (
+              <figure>
+                <figcaption>{ev.source_type === 'title' ? '제목' :
+                  ev.source_type === 'comment' ? '댓글 #' + ev.comment_id : '본문'} 원문</figcaption>
+                <blockquote>{ev.excerpt}</blockquote>
+                {(ev.before || ev.after) && (
+                  <details className="context">
+                    <summary>앞뒤 원문 보기</summary>
+                    <div>{ev.before}<mark>{ev.excerpt}</mark>{ev.after}</div>
+                  </details>
+                )}
+              </figure>
+            )}
+            <div className="row">
+              <button onClick={() => onSelectIssue(item)}>상세 보기</button>
+              {(ev?.url || item.html_url) && (
+                <a href={ev?.url || item.html_url} target="_blank" rel="noreferrer">GitHub 원문 ↗</a>
+              )}
+            </div>
+          </article>
+        );
+      })}
+    </section>
   );
-};
+}

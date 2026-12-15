@@ -6,6 +6,8 @@ GitHub에서 수집한 Issue·댓글과, 수집 범위·시각·누락 여부를
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -22,7 +24,7 @@ class CollectedComment(BaseModel):
 
 
 class CollectedIssue(BaseModel):
-    """목록 수집으로 얻는 Issue 요약 정보(댓글 본문은 상세 수집에서 가져온다)."""
+    """검색 스냅샷에 포함할 Issue와 확인된 댓글."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -35,6 +37,7 @@ class CollectedIssue(BaseModel):
     created_at: str | None = None
     updated_at: str | None = None
     comment_count: int = 0
+    comments: list[CollectedComment] = Field(default_factory=list)
     labels: list[str] = Field(default_factory=list)
 
 
@@ -49,6 +52,15 @@ class CollectionScope(BaseModel):
     pages_fetched: int = 0
     issue_count: int = 0
     pull_requests_excluded: int = 0
+    requests_made: int = 0
+    raw_count: int = 0
+    duplicates: int = 0
+    stop_reason: str | None = None
+    comment_requests: int = 0
+    comment_count: int = 0
+    expected_comments: int = 0
+    comment_status: Literal["none", "partial", "complete"] | None = None
+    comment_stop_reason: str | None = None
 
 
 class CollectionMetadata(BaseModel):

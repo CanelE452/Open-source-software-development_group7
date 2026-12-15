@@ -6,7 +6,7 @@ import {
 } from '../../types/api';
 
 // 1. Mock 검색 결과
-export const mockSearchResponse: SearchIssuesResponse = {
+export const mockSearchResponse = {
   repository: 'huggingface/transformers',
   method: 'hybrid',
   results: [
@@ -38,7 +38,7 @@ export const mockSearchResponse: SearchIssuesResponse = {
     issue_count: 42,
     pull_requests_excluded: 8,
   },
-};
+} satisfies SearchIssuesResponse;
 
 // 2. Mock 이슈 상세 데이터
 export const mockIssueDetailResponse: IssueDetailResponse = {

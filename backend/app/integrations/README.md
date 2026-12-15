@@ -2,7 +2,7 @@
 
 기본 담당: GitHub 연동은 신은지 (`@eunji8319`), Ollama 연동은 김민수 (`@mins-oo`).
 
-GitHub와 Ollama 클라이언트를 둔다. API 요청과 응답 처리는 이곳에 두고 수집 로직은 `collection/`, 요약 로직은 `summarization/`에서 관리한다. 토큰과 API Key는 서버 환경변수로 전달한다.
+GitHub와 Ollama 클라이언트를 둔다. API 요청과 응답 처리는 이곳에 두고 수집 로직은 `collection/`, 요약 로직은 `summarization/`에서 관리한다. GitHub 토큰은 서버 환경변수로 전달한다.
 
 ## GitHub
 
@@ -10,20 +10,7 @@ GitHub와 Ollama 클라이언트를 둔다. API 요청과 응답 처리는 이�
 
 ## Ollama
 
-Ollama Cloud API(`https://ollama.com`)를 이용하여 LLM 모델을 호출한다.
-
-현재 기본 모델은 `gpt-oss:20b`이며, `ollama.py`의 `OllamaClient`를 통해 프롬프트를 전달하고 생성된 응답을 반환한다.
-
-### 환경 설정
-
-프로젝트 루트에 `.env` 파일을 직접 생성하고 Ollama API Key를 입력한다. `.env` 파일이 없거나 `OLLAMA_API_KEY`가 비어 있으면 오류가 발생한다.
-
-```dotenv
-OLLAMA_API_KEY=YOUR_API_KEY
-OLLAMA_MODEL=gpt-oss:20b
-```
-
-`.env` 파일은 개인별로 생성해야 하며 실제 API Key는 GitHub에 업로드하지 않는다.
+로컬 Ollama의 `/api/chat`에 요청한다. 기본 서버는 `http://127.0.0.1:11434`, 기본 모델은 `qwen3:4b-q4_K_M`이다. 루프백 주소만 허용하고 외부 리디렉션을 따라가지 않는다. 요약은 선택 기능이다.
 
 ### 사용 방법
 

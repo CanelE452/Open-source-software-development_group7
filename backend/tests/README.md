@@ -4,7 +4,7 @@
 
 ## 요약 근거 검증
 
-`test_summary_validation.py`를 실행하면 GitHub Issue 요약 결과에 포함된 근거가 실제 원문과 일치하는지 확인한다.
+`evaluation/summary_evaluation.py`를 실행하면 GitHub Issue 요약 결과에 포함된 근거가 실제 원문과 일치하는지 확인한다.
 
 ### 검증 항목
 
@@ -19,14 +19,14 @@
 프로젝트 루트에서 실행한다.
 
 ```powershell
-python .\backend\tests\test_summary_validation.py
+python -m evaluation.summary_evaluation
 ```
 
 실행하면 GitHub Issue URL을 입력받아 요약 생성 및 근거 검증을 수행한다.
 
 ### 검증 보고서
 
-검증 결과는 `backend/tests/reports/`에 Markdown 파일로 저장된다.
+검증 결과는 `evaluation/reports/`에 Markdown 파일로 저장된다.
 
 파일명 형식:
 
@@ -47,6 +47,6 @@ summary_validation_YYYYMMDD_HHMMSS.md
 
 ### 기존 검증 보고서
 
-- [검증 보고서 1](reports/summary_validation_20261029_200702.md)
-- [검증 보고서 2](reports/summary_validation_20261029_201035.md)
-- [검증 보고서 3](reports/summary_validation_20261029_201434.md)
+- [검증 보고서 1](../../evaluation/reports/summary_validation_20261029_200702.md)
+- [검증 보고서 2](../../evaluation/reports/summary_validation_20261029_201035.md)
+- [검증 보고서 3](../../evaluation/reports/summary_validation_20261029_201434.md)

@@ -1,5 +1,5 @@
 // frontend/src/features/issue-detail/IssueDetailSection.tsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { SummaryDashboard } from './SummaryDashboard';
 import { IssueBodyAndComments } from './IssueBodyAndComments';
 import { SearchIssueItem, IssueDetailResponse, IssueSummaryResponse } from '../../types/api';
@@ -23,10 +23,12 @@ export const IssueDetailSection: React.FC<IssueDetailSectionProps> = ({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
 
+  const summaryRequest = useRef<AbortController | null>(null);
+
   useEffect(() => {
     if (!selectedIssue || !repository) return;
 
-    let isCancelled = false;
+    const controller = new AbortController();
     setDetail(null);
     setSummary(null);
     setDetailError(null);
@@ -42,51 +44,52 @@ export const IssueDetailSection: React.FC<IssueDetailSectionProps> = ({
     const fetchDetail = async () => {
       try {
         setIsDetailLoading(true);
-        const res = await getIssueDetail(owner, repo, selectedIssue.number);
-        if (!isCancelled) {
+        const res = await getIssueDetail(owner, repo, selectedIssue.number, AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]));
+        if (!controller.signal.aborted) {
           setDetail(res);
         }
       } catch (err: unknown) {
-        if (!isCancelled) {
+        if (!controller.signal.aborted) {
           setDetailError(
             err instanceof Error ? err.message : 'Issue 상세 내용을 불러오는 중 오류가 발생했습니다.'
           );
         }
       } finally {
-        if (!isCancelled) {
+        if (!controller.signal.aborted) {
           setIsDetailLoading(false);
         }
       }
     };
 
-    // 2. Issue AI 요약 조회
-    const fetchSummary = async () => {
-      try {
-        setIsSummaryLoading(true);
-        const res = await getIssueSummary(owner, repo, selectedIssue.number);
-        if (!isCancelled) {
-          setSummary(res);
-        }
-      } catch (err: unknown) {
-        if (!isCancelled) {
-          setSummaryError(
-            err instanceof Error ? err.message : 'Issue AI 요약을 불러오는 중 오류가 발생했습니다.'
-          );
-        }
-      } finally {
-        if (!isCancelled) {
-          setIsSummaryLoading(false);
-        }
-      }
-    };
-
-    fetchDetail();
-    fetchSummary();
-
+    const timer = window.setTimeout(fetchDetail, 0);
     return () => {
-      isCancelled = true;
+      clearTimeout(timer);
+      controller.abort();
+      summaryRequest.current?.abort();
     };
   }, [selectedIssue, repository]);
+
+  const fetchSummary = async () => {
+    if (!selectedIssue) return;
+    const [owner, repo] = repository.split('/');
+    const controller = new AbortController();
+    summaryRequest.current = controller;
+    setSummaryError(null);
+    setSummary(null);
+    setIsSummaryLoading(true);
+    try {
+      const result = await getIssueSummary(owner, repo, selectedIssue.number, AbortSignal.any([
+        controller.signal, AbortSignal.timeout(310000),
+      ]));
+      if (!controller.signal.aborted) setSummary(result);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setSummaryError(err instanceof Error ? err.message : '요약 요청에 실패했습니다.');
+      }
+    } finally {
+      if (!controller.signal.aborted) setIsSummaryLoading(false);
+    }
+  };
 
   if (!selectedIssue) return null;
 
@@ -104,7 +107,13 @@ export const IssueDetailSection: React.FC<IssueDetailSectionProps> = ({
         </span>
       </div>
 
-      {/* 요약 오류 / 요약 서버 미연결(503) 안내 */}
+      <div className="row">
+        <a href={selectedIssue.html_url} target="_blank" rel="noreferrer">GitHub 이슈 원문 ↗</a>
+        <button onClick={fetchSummary} disabled={isSummaryLoading || !detail}>
+          {summary || summaryError ? '요약 다시 요청' : '로컬 Ollama로 요약'}
+        </button>
+      </div>
+      <p className="hint">상세 본문과 댓글은 GitHub에서 새로 조회합니다. 검색 당시의 수집 범위와 다를 수 있습니다.</p>
       {summaryError && (
         <div
           role="alert"

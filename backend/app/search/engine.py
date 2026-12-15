@@ -3,22 +3,18 @@
 import hashlib
 import math
 import re
-import unicodedata
 from collections import Counter
 from dataclasses import asdict, dataclass
 
 from backend.app.search.embeddings import Embedder
+from backend.app.search.passages import Evidence, InputWindow, normalize as _normalize, sources
 from backend.app.storage import Issue, Snapshot, SQLiteRepository, normalize_repository
 
 
 BM25_K1 = 1.5
 BM25_B = 0.75
 RRF_K = 60
-TEXT_VERSION = "issue-text-v1"
-
-
-def _normalize(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).split())
+TEXT_VERSION = "passage-v2-title24-overlap16"
 
 
 def issue_text(issue: Issue) -> str:
@@ -31,8 +27,8 @@ def _tokens(text: str) -> list[str]:
     return re.findall(r"\w+", _normalize(text).casefold())
 
 
-def _text_hash(text: str) -> str:
-    return hashlib.sha256(f"{TEXT_VERSION}\0{text}".encode("utf-8")).hexdigest()
+def _text_hash(text: str, limit: int) -> str:
+    return hashlib.sha256(f"{TEXT_VERSION}\0passage\0{limit}\0{text}".encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -42,6 +38,8 @@ class SearchHit:
     url: str
     score: float
     score_type: str
+    state: str
+    evidence: Evidence
 
 
 @dataclass(frozen=True)
@@ -109,11 +107,58 @@ def _unit_vectors(vectors, expected_count: int, dimension: int | None = None) ->
     return normalized
 
 
+def _lexical_evidence(issue: Issue, query: str) -> Evidence:
+    wanted = set(_tokens(query))
+    best = None
+    strength = -1
+    for kind, cid, url, text in sources(issue):
+        for start in range(0, len(text), 280):
+            excerpt = text[start:start + 400]
+            matches = len(wanted.intersection(_tokens(excerpt)))
+            if matches > strength:
+                best = Evidence(kind, cid, url, start, start + len(excerpt), excerpt)
+                strength = matches
+    return best
+
+
+@dataclass
+class SemanticIndex:
+    key: tuple
+    passages: list[tuple[int, Evidence]]
+    vectors: object
+    dimension: int
+
+    def rank(self, query_vectors):
+        if self.dimension != len(query_vectors[0]):
+            raise ValueError("Embedding dimensions do not match")
+        totals = Counter()
+        peak = {}
+        evidence = {}
+        # A long question should reward coverage across windows, not just one matching aside.
+        for query in query_vectors:
+            if isinstance(self.vectors, list):
+                scores = [math.fsum(a * b for a, b in zip(row, query)) for row in self.vectors]
+            else:
+                scores = self.vectors @ query
+            best = {}
+            for (number, source), score in zip(self.passages, scores):
+                score = min(1.0, max(-1.0, float(score)))
+                if number not in best or score > best[number]:
+                    best[number] = score
+                if number not in peak or score > peak[number]:
+                    peak[number] = score
+                    evidence[number] = source
+            totals.update(best)
+        ranking = [(n, score / len(query_vectors)) for n, score in totals.items()]
+        return sorted(ranking, key=lambda item: (-item[1], item[0])), evidence
+
+
 class SearchEngine:
     def __init__(self, repository: SQLiteRepository, embedder: Embedder | None = None):
         self.repository = repository
         self.embedder = embedder
         self._indexes: dict[str, _BM25Index] = {}
+        self.semantic_index: SemanticIndex | None = None
 
     @property
     def configuration(self) -> dict:
@@ -160,12 +205,13 @@ class SearchEngine:
         query = "\n".join(part for part in map(_normalize, [problem, error, environment]) if part)
         lexical = []
         semantic = []
+        evidence = {}
         if method in {"bm25", "hybrid"}:
             if snapshot.snapshot_id not in self._indexes:
                 self._indexes[snapshot.snapshot_id] = _BM25Index(issues)
             lexical = self._indexes[snapshot.snapshot_id].rank(query)
         if method in {"semantic", "hybrid"}:
-            semantic = self._semantic(issues, query)
+            semantic, evidence = self._semantic(snapshot, issues, problem, error, environment)
         if method == "bm25":
             ranked, score_type = lexical, "bm25"
         elif method == "semantic":
@@ -179,35 +225,59 @@ class SearchEngine:
             score_type = "rrf"
         by_number = {issue.number: issue for issue in issues}
         hits = [
-            SearchHit(number, by_number[number].title, by_number[number].url, score, score_type)
+            SearchHit(
+                number, by_number[number].title, by_number[number].url, score, score_type,
+                by_number[number].state, (evidence.get(number) or _lexical_evidence(by_number[number], query)).with_context(by_number[number]),
+            )
             for number, score in ranked[:top_k]
         ]
         return SearchResponse(repository, snapshot, method, hits, model)
 
-    def _semantic(self, issues: list[Issue], query: str) -> list[tuple[int, float]]:
+    def _semantic(self, snapshot, issues, problem, error, environment):
         if self.embedder is None:
             raise ValueError("Semantic and hybrid search require an embedder")
-        model_id, model_revision = self.embedder.model_id, self.embedder.model_revision
-        if not isinstance(model_id, str) or not model_id.strip() or not isinstance(model_revision, str) or not model_revision.strip():
+        model_id, revision = self.embedder.model_id, self.embedder.model_revision
+        if not all(isinstance(x, str) and x.strip() for x in (model_id, revision)):
             raise ValueError("Embedding model_id and model_revision must contain text")
-        texts = [issue_text(issue) for issue in issues]
-        hashes = [_text_hash(text) for text in texts]
-        by_hash = dict(zip(hashes, texts))
-        vectors = {
-            text_hash: self.repository.get_embedding(model_id, model_revision, text_hash)
-            for text_hash in by_hash
-        }
-        missing = [text_hash for text_hash, vector in vectors.items() if vector is None]
-        generated = self.embedder.encode([by_hash[text_hash] for text_hash in missing]) if missing else []
-        fresh_vectors = _unit_vectors(generated, len(missing))
-        vectors.update(zip(missing, fresh_vectors))
-        ordered_vectors = _unit_vectors([vectors[text_hash] for text_hash in hashes], len(hashes))
-        query_vector = _unit_vectors(self.embedder.encode([query]), 1, len(ordered_vectors[0]))[0]
-        # Persist only after the complete document/query batch passes validation.
-        for text_hash, vector in zip(missing, fresh_vectors):
-            self.repository.put_embedding(model_id, model_revision, text_hash, vector)
-        scores = [
-            (issue.number, max(-1.0, min(1.0, math.fsum(left * right for left, right in zip(vector, query_vector)))))
-            for issue, vector in zip(issues, ordered_vectors)
-        ]
-        return sorted(scores, key=lambda item: (-item[1], item[0]))
+        window = InputWindow(self.embedder)
+        queries = window.query(problem, error, environment)
+        query_vectors = _unit_vectors(self.embedder.encode(queries), len(queries))
+        dimension = len(query_vectors[0])
+        key = (snapshot.repository, snapshot.snapshot_id, snapshot.content_hash,
+               model_id, revision, TEXT_VERSION, window.limit)
+        if self.semantic_index and self.semantic_index.key == key:
+            return self.semantic_index.rank(query_vectors)
+
+        passages = []
+        hashes = []
+        texts = {}
+        for issue in issues:
+            for text, evidence in window.documents(issue):
+                text_hash = _text_hash(text, window.limit)
+                texts[text_hash] = text
+                hashes.append(text_hash)
+                passages.append((issue.number, evidence))
+        if not passages:
+            raise ValueError("Embedding input contains no searchable passages")
+        vectors = self.repository.get_embeddings(model_id, revision, list(texts))
+        missing = [h for h in texts if h not in vectors]
+        added = {}
+        for start in range(0, len(missing), 512):
+            keys = missing[start:start + 512]
+            batch = self.embedder.encode([texts[h] for h in keys])
+            added.update(zip(keys, _unit_vectors(batch, len(keys), dimension)))
+        if vectors:
+            normalized = _unit_vectors(list(vectors.values()), len(vectors), dimension)
+            vectors = dict(zip(vectors, normalized))
+        vectors.update(added)
+        rows = [vectors[h] for h in hashes]
+        try:
+            import numpy as np
+        except ImportError:
+            matrix = rows
+        else:
+            matrix = np.asarray(rows)
+        if added:
+            self.repository.put_embeddings(model_id, revision, added)
+        self.semantic_index = SemanticIndex(key, passages, matrix, dimension)
+        return self.semantic_index.rank(query_vectors)

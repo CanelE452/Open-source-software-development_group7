@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.schemas.collection import CollectionMetadata
 from backend.app.schemas.errors import ErrorDetail
+from backend.app.schemas.search import EmbeddingState
 
 
 class JobState(str, Enum):
@@ -48,7 +49,13 @@ class JobProgress(BaseModel):
 
     collected_issues: int = 0
     collected_comments: int = 0
+    issue_requests: int = 0
+    comment_requests: int = 0
+    pages_fetched: int = 0
+    raw_count: int = 0
+    pull_requests_excluded: int = 0
     indexed: bool = False
+    embedding_state: EmbeddingState = "not_ready"
 
 
 class JobStatus(BaseModel):
