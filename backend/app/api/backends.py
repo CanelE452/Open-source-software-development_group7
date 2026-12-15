@@ -19,6 +19,10 @@ class BackendUnavailable(Exception):
         self.message = message
 
 
+class SnapshotNotFound(Exception):
+    """지정한 저장소에서 스냅샷을 찾지 못함."""
+
+
 class SearchBackendError(Exception):
     """저장된 스냅샷을 읽거나 검색하는 도중 실패했다."""
 

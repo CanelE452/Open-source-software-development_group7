@@ -4,54 +4,34 @@ import { SearchSection } from './features/search/SearchSection';
 import { IssueDetailSection } from './features/issue-detail/IssueDetailSection';
 import { SearchIssueItem } from './types/api';
 
-function extractOwnerRepo(input: string): string {
-  const trimmed = input.trim().replace(/\/+$/, '');
-  const match = trimmed.match(/github\.com\/([^/]+\/[^/]+)/i);
-  return match ? match[1].replace(/\.git$/, '') : trimmed;
-}
+import { USE_MOCK } from './api/issueApi';
 
 export default function App() {
   const [selectedIssue, setSelectedIssue] = useState<SearchIssueItem | null>(null);
   const [currentRepository, setCurrentRepository] = useState<string>('huggingface/transformers');
 
-  const handleRepositoryChange = (repo: string) => {
-    const normalized = extractOwnerRepo(repo);
-    if (normalized) {
-      setCurrentRepository(normalized);
-    }
-  };
-
-  const handleSelectIssue = (issue: SearchIssueItem, repository?: string) => {
-    if (repository) {
-      handleRepositoryChange(repository);
-    }
-    setSelectedIssue(issue);
-  };
-
   return (
-    <div style={{ maxWidth: '900px', margin: '0 auto', padding: '24px', fontFamily: 'sans-serif' }}>
-      <header style={{ marginBottom: '32px', borderBottom: '2px solid #0f172a', paddingBottom: '16px' }}>
-        <h1 style={{ margin: 0, color: '#0f172a' }}>🔍 Issue Finder</h1>
-        <p style={{ margin: '8px 0 0 0', color: '#64748b' }}>
-          GitHub 오픈소스 관련 Issue 검색 및 근거 기반 AI 요약 대시보드
-        </p>
+    <main>
+      <header className="masthead">
+        <h1>Issue Finder</h1>
+        {USE_MOCK && <strong role="status">예시 데이터</strong>}
+        <p>문제 상황을 한국어로 설명하면 관련 GitHub 이슈와 근거를 찾습니다.</p>
       </header>
-
-      <main>
-        {!selectedIssue ? (
-          <SearchSection
-            defaultRepository={currentRepository}
-            onRepositoryChange={handleRepositoryChange}
-            onSelectIssue={handleSelectIssue}
-          />
-        ) : (
-          <IssueDetailSection
-            selectedIssue={selectedIssue}
-            repository={currentRepository}
-            onBack={() => setSelectedIssue(null)}
-          />
-        )}
-      </main>
-    </div>
+      <div hidden={!!selectedIssue}>
+        <SearchSection
+          onSelectIssue={(issue, repository) => {
+            setCurrentRepository(repository);
+            setSelectedIssue(issue);
+          }}
+        />
+      </div>
+      {selectedIssue && (
+        <IssueDetailSection
+          selectedIssue={selectedIssue}
+          repository={currentRepository}
+          onBack={() => setSelectedIssue(null)}
+        />
+      )}
+    </main>
   );
 }

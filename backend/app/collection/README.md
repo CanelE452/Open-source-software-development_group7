@@ -10,4 +10,4 @@ GitHub Issue와 댓글을 수집한다. 페이지네이션, API 호출 제한, �
 | `issues.py` | 저장소 Issue 목록 수집, PR 제외, 수집 범위·스냅샷 식별자 기록 (`collect_issues`) |
 | `issue_detail.py` | 선택한 Issue의 본문·댓글 수집 (`collect_issue_detail`) |
 
-수집 결과는 아직 `storage/`의 SQLite 스냅샷에 저장하지 않는다. API가 반환하는 `snapshot_id`는 수집 모듈이 만든 식별자이며, 저장 모듈의 스냅샷 ID와는 연결 전이다.
+`GitHubClient.pages`는 응답의 다음 페이지 링크를 따라간다. 분석 작업은 이슈와 댓글을 `SQLiteSearchBackend.index`에서 한 번에 저장한다. 저장 완료 후 응답하는 `snapshot_id`는 SQLite의 식별자다. 제한·누락 사유는 `collection.notes`와 수집 범위를 확인한다.

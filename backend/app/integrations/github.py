@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator
+from time import monotonic
+from urllib.parse import urlsplit
 from typing import Any
 
 import httpx
@@ -39,13 +42,15 @@ def _raise_for_status(response: httpx.Response) -> None:
     """GitHub 응답 상태를 도메인 예외로 바꾼다."""
 
     status = response.status_code
+    if 300 <= status < 400:
+        raise GitHubError("GitHub 리디렉션을 차단했습니다.")
     if status == 404:
         raise RepositoryNotFound("요청한 저장소 또는 Issue를 찾을 수 없습니다.")
     if status in (403, 429):
         remaining = response.headers.get("X-RateLimit-Remaining")
         retry_after = response.headers.get("Retry-After")
         reset = response.headers.get("X-RateLimit-Reset")
-        if status == 429 or remaining == "0":
+        if status == 429 or remaining == "0" or retry_after:
             after = None
             if retry_after and retry_after.isdigit():
                 after = int(retry_after)
@@ -74,6 +79,10 @@ class GitHubClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.settings = settings or get_settings()
+        self.issue_requests = self.comment_requests = 0
+        self.raw_count = self.pr_count = self.pages_fetched = 0
+        self.deadline = monotonic() + self.settings.collection_timeout
+        self.cancelled: Callable[[], bool] = lambda: False
         if client is not None:
             self._client = client
             self._owns_client = False
@@ -87,72 +96,98 @@ class GitHubClient:
             self._owns_client = True
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
+        if self.cancelled():
+            raise GitHubError("사용자가 수집을 취소했습니다.")
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise GitHubUnavailable("수집 시간 제한에 도달했습니다.")
+        if self.settings.github_api_base.rstrip("/") != "https://api.github.com":
+            raise GitHubError("공개 GitHub API 주소를 확인해 주세요.")
+        url = self.settings.github_api_base.rstrip("/") + path if path.startswith("/") else path
+        if not url.startswith("https://api.github.com/"):
+            raise GitHubError("허용되지 않은 GitHub 주소입니다.")
+        if urlsplit(url).path.endswith("/comments"):
+            if self.comment_requests >= self.settings.comment_pages:
+                raise GitHubError("댓글 요청 예산을 소진했습니다.")
+            self.comment_requests += 1
+        elif urlsplit(url).path.endswith("/issues"):
+            if self.issue_requests >= self.settings.issue_pages:
+                raise GitHubError("이슈 요청 예산을 소진했습니다.")
+            self.issue_requests += 1
         try:
-            response = self._client.get(path, params=params)
-        except httpx.RequestError as exc:  # 네트워크·타임아웃 등
-            raise GitHubUnavailable(
-                f"GitHub에 연결하지 못했습니다: {exc}"
-            ) from exc
+            response = self._client.get(
+                url, params=params, timeout=min(self.settings.request_timeout, remaining),
+                follow_redirects=False,
+            )
+        except httpx.TimeoutException as exc:
+            raise GitHubUnavailable("GitHub 요청 시간이 초과되었습니다.") from exc
+        except httpx.RequestError as exc:
+            raise GitHubUnavailable("GitHub에 연결하지 못했습니다.") from exc
         _raise_for_status(response)
         return response
 
-    def iter_issues(
-        self, owner: str, repo: str, *, per_page: int, max_items: int
-    ) -> Iterator[dict[str, Any]]:
-        """저장소 Issue를 페이지 단위로 순회한다. PR 제외는 호출 측에서 처리한다.
-
-        `max_items`는 안전장치다. 받은 원본(raw) Issue 수가 상한에 닿으면 멈춘다.
-        """
-
-        page = 1
-        seen = 0
-        while seen < max_items:
-            response = self._get(
-                f"/repos/{owner}/{repo}/issues",
-                params={
-                    "state": "all",
-                    "per_page": per_page,
-                    "page": page,
-                    "sort": "created",
-                    "direction": "desc",
-                },
-            )
-            batch = response.json()
-            if not batch:
-                break
-            for item in batch:
-                yield item
-                seen += 1
-                if seen >= max_items:
-                    break
-            if len(batch) < per_page:
-                break
-            page += 1
+    def pages(
+        self, owner: str, repo: str, *, per_page: int, number: int | None = None
+    ) -> Iterator[tuple[list[dict[str, Any]], bool]]:
+        suffix = "/issues" if number is None else f"/issues/{number}/comments"
+        path = f"/repos/{owner}/{repo}{suffix}"
+        url = path
+        params: dict[str, Any] | None = {"per_page": per_page, "page": 1}
+        if number is None:
+            params.update(state="all", sort="created", direction="desc")
+        seen = set()
+        numeric_path = None
+        while True:
+            response = self._get(url, params)
+            seen.add(str(response.request.url))
+            try:
+                batch = response.json()
+            except ValueError as exc:
+                raise GitHubError("GitHub 목록 응답을 해석할 수 없습니다.") from exc
+            if not isinstance(batch, list) or not all(isinstance(x, dict) for x in batch):
+                raise GitHubError("잘못된 GitHub 목록 응답입니다.")
+            if number is None:
+                self.pages_fetched += 1
+                self.raw_count += len(batch)
+                self.pr_count += sum("pull_request" in x for x in batch)
+            header = response.headers.get("Link", "")
+            links = response.links
+            next_link = links.get("next", {}).get("url")
+            invalid = bool(header and (
+                not links or any("rel" not in item for item in links.values())
+                or re.search(r'rel\s*=\s*"?next', header, re.I) and not next_link
+            ))
+            yield batch, bool(next_link or invalid)
+            if invalid:
+                raise GitHubError("GitHub 다음 페이지 링크가 잘못되었습니다.")
+            if not next_link:
+                return
+            try:
+                link = urlsplit(next_link)
+                canonical = str(httpx.URL(next_link))
+            except (ValueError, httpx.InvalidURL) as exc:
+                raise GitHubError("잘못된 페이지 주소입니다.") from exc
+            if (link.scheme != "https" or link.netloc != "api.github.com" or link.fragment
+                    or not link.query or canonical in seen):
+                raise GitHubError("외부 또는 반복 페이지 링크를 차단했습니다.")
+            # GitHub rewrites the owner/name route to a numeric repository ID.
+            if link.path != path:
+                if not re.fullmatch(r"/repositories/[0-9]+" + suffix, link.path):
+                    raise GitHubError("다른 경로의 페이지 링크를 차단했습니다.")
+                if numeric_path and link.path != numeric_path:
+                    raise GitHubError("저장소가 바뀐 페이지 링크를 차단했습니다.")
+                numeric_path = link.path
+            url, params = next_link, None
 
     def get_issue(self, owner: str, repo: str, number: int) -> dict[str, Any]:
-        return self._get(f"/repos/{owner}/{repo}/issues/{number}").json()
-
-    def iter_comments(
-        self, owner: str, repo: str, number: int, *, per_page: int, max_items: int
-    ) -> Iterator[dict[str, Any]]:
-        page = 1
-        seen = 0
-        while seen < max_items:
-            response = self._get(
-                f"/repos/{owner}/{repo}/issues/{number}/comments",
-                params={"per_page": per_page, "page": page},
-            )
-            batch = response.json()
-            if not batch:
-                break
-            for item in batch:
-                yield item
-                seen += 1
-                if seen >= max_items:
-                    break
-            if len(batch) < per_page:
-                break
-            page += 1
+        response = self._get(f"/repos/{owner}/{repo}/issues/{number}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise GitHubError("Issue 응답을 해석할 수 없습니다.") from exc
+        if not isinstance(data, dict) or data.get("number") != number:
+            raise GitHubError("Issue 번호가 일치하지 않습니다.")
+        return data
 
     def close(self) -> None:
         if self._owns_client:

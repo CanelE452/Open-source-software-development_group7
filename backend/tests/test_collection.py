@@ -8,6 +8,7 @@ from backend.app.integrations.github import (
     RateLimited,
     RepositoryNotFound,
 )
+from backend.tests.conftest import page_response
 from backend.tests.conftest import (
     comment,
     issue,
@@ -20,8 +21,7 @@ from backend.tests.conftest import (
 def _issue_pages(pages: dict[int, list[dict]]):
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/repos/o/r/issues"
-        page = int(request.url.params.get("page", "1"))
-        return httpx.Response(200, json=pages.get(page, []))
+        return page_response(request, pages)
 
     return handler
 
@@ -56,7 +56,7 @@ def test_collect_issues_keeps_partial_on_rate_limit():
     def handler(request: httpx.Request) -> httpx.Response:
         page = int(request.url.params.get("page", "1"))
         if page == 1:
-            return httpx.Response(200, json=[issue(1), issue(2)])
+            return page_response(request, {1: [issue(1), issue(2)], 2: []})
         return httpx.Response(403, headers={"X-RateLimit-Remaining": "0"}, json={})
 
     settings = make_settings(per_page=2, max_issues=10)
@@ -70,7 +70,7 @@ def test_collect_issues_keeps_partial_on_network_error():
     def handler(request: httpx.Request) -> httpx.Response:
         page = int(request.url.params.get("page", "1"))
         if page == 1:
-            return httpx.Response(200, json=[issue(1), issue(2)])
+            return page_response(request, {1: [issue(1), issue(2)], 2: []})
         raise httpx.ConnectError("boom", request=request)
 
     settings = make_settings(per_page=2, max_issues=10)
@@ -105,8 +105,7 @@ def _detail_handler(issue_json: dict, comment_pages: dict[int, list[dict]]):
         if path == "/repos/o/r/issues/1":
             return httpx.Response(200, json=issue_json)
         if path == "/repos/o/r/issues/1/comments":
-            page = int(request.url.params.get("page", "1"))
-            return httpx.Response(200, json=comment_pages.get(page, []))
+            return page_response(request, comment_pages)
         return httpx.Response(404, json={})
 
     return handler

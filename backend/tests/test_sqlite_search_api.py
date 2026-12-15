@@ -10,6 +10,7 @@ from backend.app.core.config import get_settings
 from backend.app.main import create_app
 from backend.app.search.embeddings import SentenceTransformerEmbedder
 from backend.app.storage import Issue, SQLiteRepository
+from backend.tests.conftest import page_response
 from backend.tests.conftest import factory_for, issue, pull_request
 
 
@@ -35,10 +36,7 @@ def _mock_github(app, pages):
     def handle(request):
         assert request.method == "GET"
         assert request.url.path == "/repos/o/r/issues"
-        page = pages.get(int(request.url.params["page"]), [])
-        if isinstance(page, int):
-            return httpx.Response(page, json={})
-        return httpx.Response(200, json=page)
+        return page_response(request, pages)
 
     app.state.github_client_factory = factory_for(handle, app.state.settings)
 
@@ -142,6 +140,9 @@ def test_repeat_collection_in_same_second_keeps_both_snapshots(search_app, monke
         ({"repository": "owner/.."}, 400),
         ({"repository": "https://[broken"}, 400),
         ({"problem": "   "}, 422),
+        ({"top_k": True}, 422),
+        ({"top_k": "5"}, 422),
+        ({"top_k": 5.0}, 422),
     ],
 )
 def test_input_validation_before_search(search_app, overrides, status):
@@ -209,6 +210,7 @@ def test_cli_snapshot_with_other_scope_is_searchable(search_app):
 def test_model_search_uses_http_score_types(search_app, monkeypatch, method, score):
     app, _ = search_app
     _mock_github(app, {1: [GITHUB_ISSUE]})
+    monkeypatch.setattr(SentenceTransformerEmbedder, "token_window", lambda _: (None, 128))
     monkeypatch.setattr(
         SentenceTransformerEmbedder, "encode", lambda _, texts: [[1.0, 0.0] for _ in texts]
     )
@@ -230,6 +232,7 @@ def test_model_unavailable_returns_503_without_fallback(search_app, monkeypatch)
     def unavailable(_, texts):
         raise RuntimeError("model unavailable")
 
+    monkeypatch.setattr(SentenceTransformerEmbedder, "token_window", lambda _: (None, 128))
     monkeypatch.setattr(SentenceTransformerEmbedder, "encode", unavailable)
     with TestClient(app) as client:
         job = _analyze(client)

@@ -9,6 +9,10 @@ DEFAULT_MODEL_ID = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 DEFAULT_MODEL_REVISION = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42"
 
 
+E5_MODEL_ID = "intfloat/multilingual-e5-small"
+E5_MODEL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+
+
 class Embedder(Protocol):
     model_id: str
     model_revision: str
@@ -35,9 +39,7 @@ class SentenceTransformerEmbedder:
         self.local_files_only = local_files_only
         self._model = None
 
-    def encode(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
+    def _load(self):
         if self._model is None:
             try:
                 from sentence_transformers import SentenceTransformer
@@ -54,7 +56,18 @@ class SentenceTransformerEmbedder:
                 trust_remote_code=False,
                 local_files_only=self.local_files_only,
             )
-        vectors = self._model.encode(
+        return self._model
+
+    def token_window(self):
+        model = self._load()
+        if not model.tokenizer.is_fast:
+            raise RuntimeError("검색에는 원문 위치를 제공하는 토크나이저가 필요합니다.")
+        return model.tokenizer, min(model.max_seq_length, model.tokenizer.model_max_length)
+
+    def encode(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        vectors = self._load().encode(
             texts,
             normalize_embeddings=True,
             convert_to_numpy=True,

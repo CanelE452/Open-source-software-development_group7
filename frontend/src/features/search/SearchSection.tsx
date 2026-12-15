@@ -1,280 +1,162 @@
-// frontend/src/features/search/SearchSection.tsx
-import React, { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SearchForm } from './SearchForm';
 import { JobProgress } from './JobProgress';
 import { SearchResults } from './SearchResults';
 import {
-  SearchIssuesRequest,
-  SearchIssuesResponse,
-  JobStatusResponse,
-  SearchIssueItem,
+  EmbeddingState, SearchIssuesRequest, SearchIssuesResponse, JobStatusResponse, SearchIssueItem,
 } from '../../types/api';
-import { analyzeRepository, getJobStatus, searchIssues } from '../../api/issueApi';
+import { analyzeRepository, cancelAnalysis, getJobStatus, searchIssues } from '../../api/issueApi';
 
 interface SearchSectionProps {
-  defaultRepository?: string;
-  onRepositoryChange?: (repository: string) => void;
-  onSelectIssue: (issue: SearchIssueItem, repository?: string) => void;
+  onSelectIssue: (issue: SearchIssueItem, repository: string) => void;
 }
 
-function normalizeRepoPath(input: string): string {
-  const trimmed = input.trim().replace(/\/+$/, '');
-  const match = trimmed.match(/github\.com\/([^/]+\/[^/]+)/i);
-  return match ? match[1].replace(/\.git$/, '') : trimmed;
+function normalizeRepo(input: string) {
+  const match = input.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([\w-]+\/[\w.-]+)(?:\/.*)?$/i);
+  return match?.[1].replace(/\.git$/, '') ?? '';
 }
 
-export const SearchSection: React.FC<SearchSectionProps> = ({
-  defaultRepository = 'huggingface/transformers',
-  onRepositoryChange,
-  onSelectIssue,
-}) => {
-  const [activeRepository, setActiveRepository] = useState<string>(defaultRepository);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [jobStatus, setJobStatus] = useState<JobStatusResponse | null>(null);
-  const [searchResponse, setSearchResponse] = useState<SearchIssuesResponse | null>(null);
+export function SearchSection({ onSelectIssue }: SearchSectionProps) {
+  const [repository, setRepository] = useState('huggingface/transformers');
+  const [method, setMethod] = useState<SearchIssuesRequest['method']>('semantic');
+  const [job, setJob] = useState<JobStatusResponse | null>(null);
+  const [response, setResponse] = useState<SearchIssuesResponse | null>(null);
+  const [embedding, setEmbedding] = useState<EmbeddingState>('not_ready');
+  const [analyzing, setAnalyzing] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [analysisError, setAnalysisError] = useState('');
+  const [searchError, setSearchError] = useState('');
+  const [lastSearch, setLastSearch] = useState<SearchIssuesRequest | null>(null);
+  const [directIssue, setDirectIssue] = useState('');
+  const generation = useRef(0);
+  const pending = useRef<AbortController | null>(null);
+  const snapshot = useRef<string | undefined>(undefined);
 
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [isSearching, setIsSearching] = useState(false);
-  const [analyzeError, setAnalyzeError] = useState<string | null>(null);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  useEffect(() => () => {
+    generation.current++;
+    pending.current?.abort();
+  }, []);
 
-  // Issue 번호 직접 조회용 상태
-  const [directIssueInput, setDirectIssueInput] = useState<string>('');
-  const [directIssueError, setDirectIssueError] = useState<string | null>(null);
+  function resetSearch() {
+    pending.current?.abort();
+    setSearching(false);
+    setSearchError('');
+    setResponse(null);
+    setLastSearch(null);
+  }
 
-  useEffect(() => {
-    setActiveRepository(defaultRepository);
-  }, [defaultRepository]);
+  function resetRepository(value: string) {
+    generation.current++;
+    snapshot.current = undefined;
+    setRepository(value);
+    setJob(null);
+    setAnalyzing(false);
+    setAnalysisError('');
+    setEmbedding('not_ready');
+    setDirectIssue('');
+    resetSearch();
+  }
 
-  const syncRepository = (repo: string) => {
-    setActiveRepository(repo);
-    onRepositoryChange?.(repo);
-  };
-
-  // 저장소 분석 요청
-  const handleAnalyzeRepo = async (repository: string) => {
+  async function analyze(limit?: number) {
+    resetRepository(repository);
+    const id = generation.current;
+    setAnalyzing(true);
     try {
-      setIsAnalyzing(true);
-      setAnalyzeError(null);
-      setJobStatus(null);
-      syncRepository(repository);
-
-      const res = await analyzeRepository({ repository });
-      setJobId(res.job_id);
-      setJobStatus({
-        job_id: res.job_id,
-        repository: res.repository,
-        state: res.state,
-        progress: {
-          collected_issues: 0,
-          collected_comments: 0,
-          indexed: false,
-        },
-        collection: null,
-        error: null,
-      });
-    } catch (err: unknown) {
-      setAnalyzeError(err instanceof Error ? err.message : '분석 요청 중 오류가 발생했습니다.');
-      setIsAnalyzing(false);
-    }
-  };
-
-  // Job Status Polling (1.5초 간격)
-  useEffect(() => {
-    if (!jobId) return;
-    let isCancelled = false;
-
-    const interval = setInterval(async () => {
-      try {
-        const status = await getJobStatus(jobId);
-        if (isCancelled) return;
-
-        setJobStatus(status);
-
-        if (['completed', 'partial', 'failed'].includes(status.state)) {
-          setIsAnalyzing(false);
-          clearInterval(interval);
+      const start = await analyzeRepository({ repository: repository.trim(), max_issues: limit });
+      const deadline = Date.now() + 300000;
+      while (id === generation.current && Date.now() < deadline) {
+        const status = await getJobStatus(start.job_id);
+        if (id !== generation.current) return;
+        setJob({ ...status, job_id: start.job_id });
+        if (status.state === 'failed') return;
+        if (status.state === 'completed' || status.state === 'partial') {
+          snapshot.current = status.collection?.snapshot_id;
+          setEmbedding(status.progress.embedding_state ?? 'not_ready');
+          return;
         }
-      } catch (err: unknown) {
-        if (isCancelled) return;
-        setAnalyzeError(
-          err instanceof Error ? err.message : '분석 진행 상태를 조회하는 중 오류가 발생했습니다.'
-        );
-        setIsAnalyzing(false);
-        clearInterval(interval);
+        await new Promise(resolve => setTimeout(resolve, 1200));
       }
-    }, 1500);
-
-    return () => {
-      isCancelled = true;
-      clearInterval(interval);
-    };
-  }, [jobId]);
-
-  // 이슈 검색 요청
-  const handleSearch = async (params: SearchIssuesRequest) => {
-    try {
-      setIsSearching(true);
-      setSearchError(null);
-      setSearchResponse(null);
-      syncRepository(params.repository);
-
-      const res = await searchIssues(params);
-      setSearchResponse(res);
-    } catch (err: unknown) {
-      setSearchError(err instanceof Error ? err.message : '검색 중 오류가 발생했습니다.');
+      if (id === generation.current) setAnalysisError('분석 상태 확인 시간이 지났습니다. 잠시 후 다시 확인하세요.');
+    } catch (err) {
+      if (id === generation.current) setAnalysisError(err instanceof Error ? err.message : '분석 요청에 실패했습니다.');
     } finally {
-      setIsSearching(false);
+      if (id === generation.current) setAnalyzing(false);
     }
-  };
+  }
 
-  // Issue 번호로 상세 & AI 요약 화면 바로 이동
-  const handleDirectIssueSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const issueNumber = Number(directIssueInput.trim());
-
-    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-      setDirectIssueError('1 이상의 올바른 Issue 번호를 입력하세요.');
-      return;
+  async function search(params: SearchIssuesRequest) {
+    resetSearch();
+    const controller = new AbortController();
+    pending.current = controller;
+    const semantic = params.method !== 'bm25';
+    const request = { ...params, snapshot_id: snapshot.current };
+    setLastSearch(request);
+    setSearching(true);
+    setMethod(params.method);
+    try {
+      const result = await searchIssues(request, controller.signal);
+      if (controller.signal.aborted) return;
+      snapshot.current = result.snapshot_id ?? undefined;
+      setEmbedding(result.embedding_state ?? 'not_ready');
+      setResponse(result);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setSearchError(err instanceof Error ? err.message : '검색에 실패했습니다.');
+      if (semantic) setEmbedding('failed');
+    } finally {
+      if (!controller.signal.aborted) setSearching(false);
     }
+  }
 
-    const normalizedRepo = normalizeRepoPath(activeRepository);
-    if (!normalizedRepo.includes('/')) {
-      setDirectIssueError('상단에서 유효한 저장소(owner/repo)를 먼저 설정해 주세요.');
-      return;
-    }
-
-    setDirectIssueError(null);
-    const directItem: SearchIssueItem = {
-      number: issueNumber,
-      title: `Issue #${issueNumber}`,
-      state: 'open',
-      html_url: `https://github.com/${normalizedRepo}/issues/${issueNumber}`,
-      score: 0,
-      score_type: 'hybrid',
-    };
-
-    onSelectIssue(directItem, normalizedRepo);
-  };
-
+  const normalized = normalizeRepo(repository);
+  const preparing = searching && method !== 'bm25' && embedding !== 'ready';
   return (
     <section>
-      <SearchForm
-        defaultRepository={activeRepository}
-        onAnalyzeRepo={handleAnalyzeRepo}
-        onSearch={handleSearch}
-        isAnalyzing={isAnalyzing}
-        isSearching={isSearching}
-      />
-
-      {analyzeError && (
-        <div
-          role="alert"
-          style={{
-            backgroundColor: '#fef2f2',
-            border: '1px solid #fecaca',
-            color: '#991b1b',
-            padding: '12px 16px',
-            borderRadius: '6px',
-            marginBottom: '16px',
-            fontSize: '14px',
-          }}
-        >
-          ❌ <strong>저장소 분석 오류:</strong> {analyzeError}
+      <SearchForm repository={repository} onRepositoryChange={resetRepository}
+        method={method} onMethodChange={setMethod} onEdit={resetSearch}
+        onAnalyzeRepo={analyze} onSearch={search} isAnalyzing={analyzing} isSearching={searching} />
+      {analysisError && <p role="alert">{analysisError}</p>}
+      <JobProgress jobStatus={job} embedding={preparing ? 'preparing' : embedding} />
+      {analyzing && job?.job_id && ['queued', 'collecting'].includes(job.state) && (
+        <button onClick={() => {
+          const id = generation.current;
+          cancelAnalysis(job.job_id!).catch(err => {
+            if (generation.current === id) setAnalysisError(err.message);
+          });
+        }}>수집 취소</button>
+      )}
+      {searchError && lastSearch && (
+        <div role="alert">
+          <p>{searchError}</p>
+          <div className="row">
+            <button onClick={() => search(lastSearch)}>다시 시도</button>
+            {lastSearch.method !== 'bm25' &&
+              <button onClick={() => search({ ...lastSearch, method: 'bm25' })}>BM25로 검색</button>}
+          </div>
         </div>
       )}
-
-      <JobProgress jobStatus={jobStatus} />
-
-      {/* Issue 번호로 직접 상세 & AI 요약 조회 */}
-      <div
-        style={{
-          border: '1px solid #e2e8f0',
-          backgroundColor: '#f8fafc',
-          padding: '12px 16px',
-          borderRadius: '8px',
-          marginBottom: '20px',
-        }}
-      >
-        <form
-          onSubmit={handleDirectIssueSubmit}
-          style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}
-        >
-          <span style={{ fontSize: '14px', fontWeight: 600, color: '#1e293b' }}>
-            Issue 번호로 바로 보기
-          </span>
-          <span style={{ fontSize: '12px', color: '#64748b' }}>
-            (대상: <code>{normalizeRepoPath(activeRepository)}</code>)
-          </span>
-          <input
-            type="number"
-            min={1}
-            placeholder="예: 1"
-            value={directIssueInput}
-            onChange={(e) => {
-              setDirectIssueInput(e.target.value);
-              if (directIssueError) setDirectIssueError(null);
-            }}
-            style={{ width: '110px', padding: '6px 8px', borderRadius: '4px', border: '1px solid #cbd5e1' }}
-          />
-          <button
-            type="submit"
-            style={{
-              padding: '6px 14px',
-              backgroundColor: '#0f172a',
-              color: '#fff',
-              border: 'none',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              fontSize: '13px',
-            }}
-          >
-            상세 & AI 요약 조회
-          </button>
+      {searching && <p role="status">{preparing
+        ? '임베딩을 준비하고 있습니다. 첫 검색은 저장소 크기에 따라 몇 분 이상 걸릴 수 있습니다.'
+        : '관련 이슈를 검색하고 있습니다.'}</p>}
+      <SearchResults searchResponse={response}
+        onSelectIssue={item => onSelectIssue(item, response?.repository || normalized)} />
+      <details className="direct">
+        <summary>이슈 번호로 바로 보기</summary>
+        <form className="row" onSubmit={event => {
+          event.preventDefault();
+          if (!normalized) return;
+          const number = Number(directIssue);
+          onSelectIssue({
+            number, title: 'Issue #' + number, state: null,
+            html_url: 'https://github.com/' + normalized + '/issues/' + number, score: 0, score_type: '',
+          }, normalized);
+        }}>
+          <label>이슈 번호
+            <input type="number" required min={1} value={directIssue} onChange={e => setDirectIssue(e.target.value)} />
+          </label>
+          <button disabled={!normalized || !directIssue}>상세 보기</button>
         </form>
-        {directIssueError && (
-          <p style={{ margin: '8px 0 0 0', fontSize: '12px', color: '#b91c1c' }}>
-            ⚠️ {directIssueError}
-          </p>
-        )}
-      </div>
-
-      {searchError && (
-        <div
-          role="alert"
-          style={{
-            backgroundColor: '#fef2f2',
-            border: '1px solid #fecaca',
-            color: '#991b1b',
-            padding: '12px 16px',
-            borderRadius: '6px',
-            marginBottom: '16px',
-            fontSize: '14px',
-          }}
-        >
-          ❌ <strong>검색 오류:</strong> {searchError}
-        </div>
-      )}
-
-      {isSearching ? (
-        <div
-          style={{
-            padding: '24px',
-            textAlign: 'center',
-            color: '#475569',
-            backgroundColor: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            borderRadius: '6px',
-          }}
-        >
-          🔍 관련 Issue를 검색 중입니다...
-        </div>
-      ) : (
-        <SearchResults
-          searchResponse={searchResponse}
-          onSelectIssue={(issue) => onSelectIssue(issue, activeRepository)}
-        />
-      )}
+      </details>
     </section>
   );
-};
+}

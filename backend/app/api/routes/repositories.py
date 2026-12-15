@@ -50,13 +50,23 @@ def analyze_repository(
     )
 
 
+@router.post("/jobs/{job_id}/cancel", status_code=202)
+def cancel_job(job_id: str, job_store: JobStore = Depends(get_job_store)) -> dict:
+    if not job_store.cancel(job_id):
+        raise HTTPException(status_code=409, detail="취소할 수 있는 수집 작업이 없습니다.")
+    return {"job_id": job_id}
+
+
 @router.get("/jobs/{job_id}", response_model=JobStatus)
 def get_job(
-    job_id: str, job_store: JobStore = Depends(get_job_store)
+    job_id: str, job_store: JobStore = Depends(get_job_store),
+    backend: SearchBackend = Depends(get_search_backend),
 ) -> JobStatus:
     job = job_store.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+    if job.collection and job.progress.indexed and hasattr(backend, "embedding_state"):
+        job.progress.embedding_state = backend.embedding_state(job.collection.snapshot_id)
     return job
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from backend.app.api.backends import BackendUnavailable, SearchBackendError
+from backend.app.api.backends import BackendUnavailable, SearchBackendError, SnapshotNotFound
 from backend.app.collection.repository import InvalidRepository
 from backend.app.integrations.github import (
     GitHubError,
@@ -22,7 +22,7 @@ from backend.app.schemas.errors import ErrorDetail, ErrorResponse
 def status_for(exc: Exception) -> int:
     if isinstance(exc, InvalidRepository):
         return 400
-    if isinstance(exc, RepositoryNotFound):
+    if isinstance(exc, (RepositoryNotFound, SnapshotNotFound)):
         return 404
     if isinstance(exc, RateLimited):
         return 429
@@ -40,6 +40,8 @@ def error_detail_for(exc: Exception) -> ErrorDetail:
 
     if isinstance(exc, InvalidRepository):
         return ErrorDetail(code="invalid_repository", message=str(exc))
+    if isinstance(exc, SnapshotNotFound):
+        return ErrorDetail(code="snapshot_not_found", message=str(exc))
     if isinstance(exc, RepositoryNotFound):
         return ErrorDetail(code="not_found", message=str(exc))
     if isinstance(exc, RateLimited):
@@ -75,6 +77,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         GitHubError,  # RepositoryNotFound/RateLimited/GitHubUnavailable 포함
         BackendUnavailable,
         SearchBackendError,
+        SnapshotNotFound,
     )
 
     for exc_type in domain_errors:

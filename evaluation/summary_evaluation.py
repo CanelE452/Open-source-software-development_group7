@@ -1,7 +1,6 @@
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
-import httpx
 from pydantic import ValidationError
 
 from backend.app.collection.issue_detail import collect_issue_detail
@@ -174,7 +173,8 @@ def write_report(issue: IssueInput, summary: IssueSummary, mismatches: list[dict
                 if len(source_text) > 2000:
                     lines.append("(원문이 길어 앞부분 2,000자만 기록했습니다.)")
 
-    report_path.write_text("\n".join(lines), encoding="utf-8")
+    with report_path.open("x", encoding="utf-8") as output:
+        output.write("\n".join(lines))
     return report_path
 
 def load_issue(url: str) -> IssueInput:
@@ -189,19 +189,8 @@ def load_issue(url: str) -> IssueInput:
     owner, repo = parse_repository(f"{parts[0]}/{parts[1]}")
     issue_number = int(parts[3])
     settings = get_settings()
-    http_client = httpx.Client(
-        base_url=settings.github_api_base,
-        headers=settings.github_headers(),
-        timeout=settings.request_timeout,
-    )
-    client = GitHubClient(settings, client=http_client)
-
-    try:
-        detail = collect_issue_detail(
-            client, owner, repo, issue_number, settings=settings
-        )
-    finally:
-        client.close()
+    with GitHubClient(settings) as client:
+        detail = collect_issue_detail(client, owner, repo, issue_number, settings=settings)
 
     return IssueInput(
         number=detail.number,
@@ -220,7 +209,7 @@ def main():
     issue = load_issue(url)
     summary = summarize_issue(issue)
     print("\n요약 완료")
-    
+
     mismatches = collect_mismatches(summary, issue)
     report_path = write_report(issue, summary, mismatches)
     print(f"\n검증 기록을 저장했습니다: {report_path}")

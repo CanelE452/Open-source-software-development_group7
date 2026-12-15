@@ -1,10 +1,6 @@
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, ValidationInfo , Field, model_validator
-import unicodedata
+from pydantic import BaseModel, ConfigDict, ValidationInfo, Field, model_validator
 
-def normalize_text(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).casefold()
-    return "".join(char for char in text if char.isalnum())
 
 # 요약 근거 원문 기록
 class Evidence(BaseModel):
@@ -39,10 +35,7 @@ class Evidence(BaseModel):
             if self.comment_id != source["comment_id"]:
                 raise ValueError("comment_id_mismatch")
 
-        excerpt = normalize_text(self.excerpt)
-        original = normalize_text(source["text"])
-
-        if not excerpt or excerpt not in original:
+        if not any(char.isalnum() for char in self.excerpt) or self.excerpt not in source["text"]:
             raise ValueError("excerpt_not_found")
 
         return self

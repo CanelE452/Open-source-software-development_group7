@@ -40,30 +40,8 @@ Issue 본문과 댓글을 분석하고 요약하는 코드를 추가한다. 프�
 - `insufficient_evidence`: 요약에 필요한 정보나 근거 부족
 - `failed`: 요약 처리 실패
 
-## 연결 상태
+## 실행
 
-현재는 Issue URL을 입력하는 스크립트로 실행하며, HTTP API의 `SummaryBackend`에는 아직 연결하지 않았다. 요약 생성에는 `OLLAMA_API_KEY`가 필요하다. 스크립트는 GitHub 토큰 없이 Issue를 조회하므로 호출 제한에 걸릴 수 있다.
+저장소 루트에서 [백엔드와 화면](../../../README.md)을 실행한다. 로컬 Ollama에 `qwen3:4b-q4_K_M` 또는 `OLLAMA_MODEL`로 지정한 로컬 모델을 준비한다. 상세 화면에서 **로컬 Ollama로 요약**을 누르면 `POST /api/repositories/{owner}/{repo}/issues/{number}/summary`가 최신 원문을 조회한다. 연결에 실패해도 이슈 원문과 검색은 사용할 수 있다.
 
-## 실행 방법
-
-프로젝트 루트에서 다음 명령어를 실행한다.
-
-```powershell
-python .\backend\app\summarization\summarize.py
-```
-
-실행 후 GitHub Issue URL을 입력한다.
-
-```text
-https://github.com/owner/repo/issues/123
-```
-
-## 주요 파일
-
-| 파일 | 역할 |
-|---|---|
-| `summarize.py` | GitHub Issue 수집 및 요약 생성 |
-| `schemas/summarization_schema.py` | 요약 결과 및 근거 데이터 구조 정의 |
-| `integrations/ollama.py` | Ollama Cloud API 호출 |
-
-근거 검증과 검증 보고서 생성은 `backend/tests/test_summary_validation.py`에서 별도로 수행한다.
+`summarize.py`에서 프롬프트와 출력 검증을, `integrations/ollama.py`에서 통신을 담당한다. 근거는 해당 이슈·댓글의 URL과 식별자를 확인하고 발췌가 실제 원문에 들어 있는지 검사한다. 별도 검증 도구는 [테스트 안내](../../tests/README.md)에 있다.

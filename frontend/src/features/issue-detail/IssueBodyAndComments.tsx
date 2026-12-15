@@ -61,12 +61,12 @@ export const IssueBodyAndComments: React.FC<IssueBodyAndCommentsProps> = ({ deta
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', color: '#64748b' }}>
                   <strong>{comment.author}</strong>
                   <a
-                    href={comment.html_url}
+                    href={comment.html_url ?? undefined}
                     target="_blank"
                     rel="noreferrer"
                     style={{ color: '#64748b', textDecoration: 'underline' }}
                   >
-                    {new Date(comment.created_at).toLocaleDateString()} ↗
+                    {comment.created_at ? new Date(comment.created_at).toLocaleDateString() : '댓글 원문'} ↗
                   </a>
                 </div>
                 <div style={{ whiteSpace: 'pre-wrap', lineHeight: '1.4' }}>{comment.body}</div>
@@ -74,7 +74,7 @@ export const IssueBodyAndComments: React.FC<IssueBodyAndCommentsProps> = ({ deta
             ))}
           </div>
         ) : (
-          <p style={{ margin: 0, fontSize: '13px', color: '#94a3b8' }}>등록된 댓글이 없습니다.</p>
+          <p style={{ margin: 0, fontSize: '13px', color: '#94a3b8' }}>{showPartialWarning ? '수집된 댓글이 없습니다.' : '등록된 댓글이 없습니다.'}</p>
         )}
       </div>
     </div>

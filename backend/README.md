@@ -2,9 +2,9 @@
 
 Python 3.12 이상을 사용한다. FastAPI 앱의 시작점은 `backend.app.main:app`이며 모든 명령은 **저장소 루트**에서 실행한다.
 
-현재 API는 `GET /api/health`, 저장소 분석·작업 상태, 검색, Issue 상세, 요약이다. 수집·상세 API는 바로 동작하고, 검색·요약은 연결점(`app/api/backends.py`)에 모듈을 주입하기 전까지 503(`search_unavailable`·`summary_unavailable`)을 반환한다.
+기본 앱은 공개 저장소 수집, SQLite 스냅샷 검색, 이슈 상세 조회와 로컬 Ollama 요약을 제공한다. [API 계약](../docs/api-contract.md)에서 요청과 오류 형식을 확인한다.
 
-SQLite 저장·검색은 [CLI](../docs/sqlite-search.md), 요약은 [요약 스크립트](app/summarization/README.md)로 실행한다.
+검색은 [CLI](../docs/sqlite-search.md)에서도 실행한다. 요약은 [로컬 모델 안내](app/summarization/README.md)를 참고한다.
 
 ```text
 backend/
@@ -29,7 +29,7 @@ backend/
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt -r backend\requirements-search.txt
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -46,7 +46,7 @@ Invoke-RestMethod http://127.0.0.1:8000/api/health
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/python -m pip install -r backend/requirements-dev.txt
+.venv/bin/python -m pip install -r backend/requirements-dev.txt -r backend/requirements-search.txt
 .venv/bin/python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 

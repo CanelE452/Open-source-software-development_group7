@@ -184,6 +184,23 @@ def test_summary_evidence_accepts_exact_issue_excerpt() -> None:
     assert result.problem.evidence[0].url == ISSUE_URL
 
 
+@pytest.mark.parametrize(
+    ("excerpt", "supported"),
+    [("  ", False), ("...", False), ("…", False), ("실제 오류", True), ("실제오류", False)],
+)
+def test_summary_evidence_requires_meaningful_verbatim_quote(excerpt, supported):
+    issue = make_issue()
+    issue.body = "로그  ... … 실제 오류"
+    summary = make_summary()
+    summary.problem.evidence[0].excerpt = excerpt
+
+    result = validate_summary_evidence(issue, summary)
+
+    assert bool(result.problem.evidence) == supported
+    assert bool(result.problem.text) == supported
+    assert result.status == ("completed" if supported else "insufficient_evidence")
+
+
 def test_summary_evidence_rejects_unmatched_excerpt() -> None:
     summary = IssueSummary(
         problem=SummarySection(
@@ -287,3 +304,48 @@ def test_live_local_ollama_summary() -> None:
 
     assert result.status in {"completed", "insufficient_evidence"}
     assert result.status != "failed"
+
+
+@pytest.mark.parametrize("url", ["https://example.com", "http://127.0.0.1@other.example:11434"])
+def test_nonlocal_ollama_is_rejected(url, monkeypatch):
+    monkeypatch.setattr(ollama, "get_settings", lambda: make_settings(ollama_base_url=url))
+    with pytest.raises(ValueError, match="로컬"):
+        ollama.OllamaClient()
+
+
+@pytest.mark.parametrize("response", [None, 1, "", "not JSON", "[]", "{}"])
+def test_invalid_local_response_does_not_escape_summary_backend(monkeypatch, response):
+    monkeypatch.setattr(ollama.OllamaClient, "chat", lambda self, prompt: response)
+    result = OllamaSummaryBackend().summarize(make_detail())
+    assert result.status == SummaryStatus.failed
+    assert result.html_url == ISSUE_URL and not result.problem.evidence
+
+
+def test_timeout_and_empty_input_keep_source_links(monkeypatch):
+    def timeout(self, prompt):
+        raise httpx.ReadTimeout("unavailable")
+
+    monkeypatch.setattr(ollama.OllamaClient, "chat", timeout)
+    detail = make_detail()
+    result = OllamaSummaryBackend().summarize(detail)
+    assert result.status == SummaryStatus.failed and result.html_url == ISSUE_URL
+    detail.comments = []
+    detail.body = None
+    result = OllamaSummaryBackend().summarize(detail)
+    assert result.status == SummaryStatus.insufficient_evidence and result.html_url == ISSUE_URL
+
+
+@pytest.mark.parametrize("kind", ["wrong_url", "comment_id", "excerpt", "valid"])
+def test_comment_evidence_requires_matching_comment_and_exact_quote(kind):
+    issue = make_issue()
+    summary = make_summary()
+    if kind == "wrong_url":
+        issue.comments[0].html_url = "https://github.com/o/r/issues/3#issuecomment-1001"
+    summary.problem.evidence = [Evidence(
+        source_type="comment", url=issue.comments[0].html_url,
+        comment_id=1002 if kind == "comment_id" else 1001,
+        excerpt="Setting max new tokens" if kind == "excerpt" else "Setting max_new_tokens",
+    )]
+    result = validate_summary_evidence(issue, summary)
+    assert bool(result.problem.evidence) == (kind == "valid")
+    assert bool(result.problem.text) == (kind == "valid")

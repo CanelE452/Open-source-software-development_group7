@@ -15,4 +15,6 @@
 | `COLLECTION_MAX_ISSUES` | `300` | Issue 수집 상한 |
 | `COLLECTION_MAX_COMMENTS` | `300` | Issue당 댓글 수집 상한 |
 
-Ollama 연동(`OLLAMA_API_KEY`, `OLLAMA_MODEL`)은 [`integrations/`](../integrations/README.md)에서 읽는다.
+`GITHUB_API_BASE`는 공개 GitHub REST API 주소만 허용한다. `COLLECTION_ISSUE_PAGES`는 목록 요청 예산(50), `COLLECTION_COMMENT_PAGES`는 작업 전체의 댓글 요청 예산(12)이다. `COLLECTION_TIMEOUT`은 작업의 다음 요청을 허용할 시간(기본 180초)이다. 원시 목록은 최대 10,000건까지 확인한다.
+
+`ISSUE_FINDER_DB_PATH`는 SQLite 파일 경로, `ISSUE_FINDER_EMBEDDING_MODEL`은 검색 모델(`minilm` 또는 `e5`)이다. 로컬 요약은 `OLLAMA_BASE_URL`과 `OLLAMA_MODEL`을 사용한다. [.env.example](../../../.env.example)을 참고한다.

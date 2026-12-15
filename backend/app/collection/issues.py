@@ -10,14 +10,13 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from math import ceil
 from typing import Any
 
+from backend.app.collection.issue_detail import collect_comments
 from backend.app.core.config import Settings, get_settings
 from backend.app.integrations.github import (
     GitHubClient,
-    GitHubUnavailable,
-    RateLimited,
+    GitHubError,
 )
 from backend.app.schemas.collection import (
     CollectedIssue,
@@ -81,55 +80,71 @@ def collect_issues(
     slug = f"{owner}/{repo}"
 
     issues: list[CollectedIssue] = []
-    raw_count = 0
-    pr_excluded = 0
-    partial = False
-    notes: list[str] = []
-
-    # PR이 섞여 오므로, Issue가 상한에 닿을 때까지 넉넉히 읽는다(안전 상한 포함).
-    raw_cap = max(limit * 5, limit + per_page)
-
+    scope = CollectionScope(per_page=per_page, max_issues=limit)
+    seen = set()
     try:
-        for raw in client.iter_issues(
-            owner, repo, per_page=per_page, max_items=raw_cap
-        ):
-            raw_count += 1
-            if "pull_request" in raw:  # PR 제외
-                pr_excluded += 1
-                continue
-            issues.append(_issue_from_raw(raw))
-            if len(issues) >= limit:
-                # 상한에 닿았다. 더 있을 수 있으므로 부분 수집으로 표시한다.
-                partial = True
-                notes.append(f"수집 상한({limit}개)에 도달하여 이후 Issue는 제외했습니다.")
+        for batch, more in client.pages(owner, repo, per_page=per_page):
+            for raw in batch:
+                if "pull_request" in raw:
+                    continue
+                try:
+                    item = _issue_from_raw(raw)
+                except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    raise GitHubError("Issue 응답 형식이 잘못되었습니다.") from exc
+                expected = f"https://github.com/{slug}/issues/{item.number}"
+                if (item.number < 1 or not item.title.strip() or item.state not in {"open", "closed"}
+                        or item.html_url.lower() != expected.lower() or item.comment_count < 0):
+                    raise GitHubError("Issue 번호, 내용 또는 저장소가 일치하지 않습니다.")
+                if item.number in seen:
+                    scope.duplicates += 1
+                    continue
+                seen.add(item.number)
+                if len(issues) == limit:
+                    scope.stop_reason = "이슈 수집 상한에 도달했습니다."
+                    continue
+                issues.append(item)
+            if more and len(issues) == limit:
+                scope.stop_reason = "이슈 수집 상한에 도달했습니다."
+            elif more and client.raw_count >= 10000:
+                scope.stop_reason = "원시 항목 수집 상한에 도달했습니다."
+            if scope.stop_reason:
                 break
-    except RateLimited as exc:
+    except GitHubError as exc:
         if not issues:
             raise
-        partial = True
-        notes.append(f"호출 제한으로 수집을 중단했습니다: {exc}")
-    except GitHubUnavailable as exc:
-        if not issues:
-            raise
-        partial = True
-        notes.append(f"네트워크 문제로 수집을 중단했습니다: {exc}")
+        scope.stop_reason = str(exc)
 
+    if scope.stop_reason and not issues:
+        raise GitHubError(scope.stop_reason)
+    scope.pages_fetched = client.pages_fetched
+    scope.raw_count = client.raw_count
+    scope.pull_requests_excluded = client.pr_count
+    scope.requests_made = client.issue_requests
+    scope.issue_count = len(issues)
+    scope.expected_comments = sum(i.comment_count for i in issues)
+    for item in issues:
+        if not item.comment_count:
+            continue
+        item.comments, reason = collect_comments(
+            client, owner, repo, item.number, item.comment_count, settings
+        )
+        scope.comment_count += len(item.comments)
+        if reason:
+            scope.comment_stop_reason = reason
+            break
+    scope.comment_requests = client.comment_requests
+    scope.comment_status = "complete"
+    if scope.comment_stop_reason:
+        scope.comment_status = "partial" if scope.comment_count else "none"
+    notes = [r for r in (scope.stop_reason, scope.comment_stop_reason) if r]
     collected_at = utc_now_iso()
     numbers = [issue.number for issue in issues]
-    scope = CollectionScope(
-        state="all",
-        per_page=per_page,
-        max_issues=limit,
-        pages_fetched=ceil(raw_count / per_page) if raw_count else 0,
-        issue_count=len(issues),
-        pull_requests_excluded=pr_excluded,
-    )
     metadata = CollectionMetadata(
         repository=slug,
         collected_at=collected_at,
         snapshot_id=make_snapshot_id(slug, collected_at, numbers),
         scope=scope,
-        partial_collection=partial,
+        partial_collection=bool(notes),
         notes=notes,
     )
     return CollectionResult(issues=issues, metadata=metadata)
