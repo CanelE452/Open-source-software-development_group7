@@ -241,3 +241,16 @@ def test_model_unavailable_returns_503_without_fallback(search_app, monkeypatch)
     assert job["progress"]["indexed"] is True
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "search_unavailable"
+
+
+def test_template_only_match_has_no_quote_but_keeps_issue_link(search_app):
+    app, db_path = search_app
+    url = "https://github.com/o/r/issues/7"
+    with SQLiteRepository(db_path) as db:
+        db.save_snapshot("o/r", [Issue(7, "sad", "### Reproduction\n\n_No response_", url)])
+    with TestClient(app) as client:
+        response = _search(client, problem="reproduction")
+        assert response.status_code == 200
+        hit, = response.json()["results"]
+        assert hit["evidence"] is None
+        assert hit["html_url"] == url

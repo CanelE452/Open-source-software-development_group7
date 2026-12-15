@@ -129,7 +129,7 @@ class SQLiteSearchBackend:
             SearchResultItem(
                 number=hit.number, title=hit.title, html_url=hit.url, state=hit.state,
                 score=hit.score, score_type=request.method.value, score_kind=hit.score_type,
-                evidence=asdict(hit.evidence),
+                evidence=asdict(hit.evidence) if hit.evidence is not None else None,
             )
             for hit in result.results
         ]
