@@ -145,3 +145,75 @@ def test_collect_issue_detail_rejects_pull_request():
 
     with pytest.raises(RepositoryNotFound):
         collect_issue_detail(make_client(handler, settings), "o", "r", 1, settings=settings)
+
+
+def _issue_comment(number: int, cid: int) -> dict:
+    data = comment(cid)
+    data["html_url"] = f"https://github.com/o/r/issues/{number}#issuecomment-{cid}"
+    return data
+
+
+def _issues_with_comments(issues: list[dict], comments: dict[int, list[dict]]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/o/r/issues":
+            return page_response(request, {1: issues})
+        for number, items in comments.items():
+            if path == f"/repos/o/r/issues/{number}/comments":
+                return page_response(request, {1: items})
+        return httpx.Response(404, json={})
+
+    return handler
+
+
+def test_collect_issues_keeps_collecting_comments_after_short_issue():
+    # 1번 이슈는 댓글 3개라고 하지만 1개만 온다(삭제·숨김 등). 2번 이슈 댓글은 계속 모아야 한다.
+    handler = _issues_with_comments(
+        [issue(1, comments=3), issue(2, comments=1)],
+        {1: [_issue_comment(1, 10)], 2: [_issue_comment(2, 20)]},
+    )
+    settings = make_settings(per_page=10, max_issues=10)
+
+    result = collect_issues(make_client(handler, settings), "o", "r", settings=settings)
+
+    by_number = {i.number: [c.id for c in i.comments] for i in result.issues}
+    assert by_number == {1: [10], 2: [20]}
+    assert result.metadata.scope.comment_count == 2
+    assert result.metadata.scope.comment_status == "partial"
+    assert any("1개" in note for note in result.metadata.notes)
+
+
+def test_collect_issues_stops_comments_when_budget_runs_out():
+    handler = _issues_with_comments(
+        [issue(1, comments=1), issue(2, comments=1)],
+        {1: [_issue_comment(1, 10)], 2: [_issue_comment(2, 20)]},
+    )
+    settings = make_settings(per_page=10, max_issues=10, comment_pages=1)
+
+    result = collect_issues(make_client(handler, settings), "o", "r", settings=settings)
+
+    by_number = {i.number: [c.id for c in i.comments] for i in result.issues}
+    assert by_number == {1: [10], 2: []}
+    assert result.metadata.scope.comment_count == 1
+    assert any("예산" in note for note in result.metadata.notes)
+
+
+def test_issue_budget_does_not_stop_comment_collection():
+    # 이슈 목록 예산이 바닥나도 이미 받은 이슈의 댓글은 계속 모은다.
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/o/r/issues":
+            return page_response(request, {1: [issue(1, comments=3), issue(2, comments=1)], 2: [issue(3)]})
+        if path == "/repos/o/r/issues/1/comments":
+            return page_response(request, {1: [_issue_comment(1, 10)]})
+        if path == "/repos/o/r/issues/2/comments":
+            return page_response(request, {1: [_issue_comment(2, 20)]})
+        return httpx.Response(404, json={})
+
+    settings = make_settings(per_page=2, max_issues=10, issue_pages=1)
+
+    result = collect_issues(make_client(handler, settings), "o", "r", settings=settings)
+
+    by_number = {i.number: [c.id for c in i.comments] for i in result.issues}
+    assert by_number == {1: [10], 2: [20]}
+    assert any("이슈 요청 예산" in note for note in result.metadata.notes)

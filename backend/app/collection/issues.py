@@ -122,6 +122,7 @@ def collect_issues(
     scope.requests_made = client.issue_requests
     scope.issue_count = len(issues)
     scope.expected_comments = sum(i.comment_count for i in issues)
+    short_issues = 0
     for item in issues:
         if not item.comment_count:
             continue
@@ -129,9 +130,16 @@ def collect_issues(
             client, owner, repo, item.number, item.comment_count, settings
         )
         scope.comment_count += len(item.comments)
-        if reason:
+        if not reason:
+            continue
+        if client.halted:
+            # 예산·시간·호출 제한·취소: 다음 이슈도 실패하므로 여기서 멈춘다.
             scope.comment_stop_reason = reason
             break
+        # 이 이슈만 댓글이 덜 모였다(삭제·숨김 등). 다음 이슈는 계속 모은다.
+        short_issues += 1
+    if short_issues and not scope.comment_stop_reason:
+        scope.comment_stop_reason = f"댓글이 일부 빠진 이슈가 {short_issues}개 있습니다."
     scope.comment_requests = client.comment_requests
     scope.comment_status = "complete"
     if scope.comment_stop_reason:

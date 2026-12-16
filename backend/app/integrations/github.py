@@ -83,6 +83,9 @@ class GitHubClient:
         self.raw_count = self.pr_count = self.pages_fetched = 0
         self.deadline = monotonic() + self.settings.collection_timeout
         self.cancelled: Callable[[], bool] = lambda: False
+        # 취소·시간 제한·댓글 요청 예산·호출 제한처럼 이후 댓글 요청도 모두 실패하는 사유.
+        # 이슈 목록 예산은 목록 수집만 멈추므로 여기에 넣지 않는다.
+        self.halted: str | None = None
         if client is not None:
             self._client = client
             self._owns_client = False
@@ -97,10 +100,10 @@ class GitHubClient:
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
         if self.cancelled():
-            raise GitHubError("사용자가 수집을 취소했습니다.")
+            raise self._halt(GitHubError("사용자가 수집을 취소했습니다."))
         remaining = self.deadline - monotonic()
         if remaining <= 0:
-            raise GitHubUnavailable("수집 시간 제한에 도달했습니다.")
+            raise self._halt(GitHubUnavailable("수집 시간 제한에 도달했습니다."))
         if self.settings.github_api_base.rstrip("/") != "https://api.github.com":
             raise GitHubError("공개 GitHub API 주소를 확인해 주세요.")
         url = self.settings.github_api_base.rstrip("/") + path if path.startswith("/") else path
@@ -108,7 +111,7 @@ class GitHubClient:
             raise GitHubError("허용되지 않은 GitHub 주소입니다.")
         if urlsplit(url).path.endswith("/comments"):
             if self.comment_requests >= self.settings.comment_pages:
-                raise GitHubError("댓글 요청 예산을 소진했습니다.")
+                raise self._halt(GitHubError("댓글 요청 예산을 소진했습니다."))
             self.comment_requests += 1
         elif urlsplit(url).path.endswith("/issues"):
             if self.issue_requests >= self.settings.issue_pages:
@@ -123,8 +126,17 @@ class GitHubClient:
             raise GitHubUnavailable("GitHub 요청 시간이 초과되었습니다.") from exc
         except httpx.RequestError as exc:
             raise GitHubUnavailable("GitHub에 연결하지 못했습니다.") from exc
-        _raise_for_status(response)
+        try:
+            _raise_for_status(response)
+        except RateLimited as exc:
+            raise self._halt(exc) from None
         return response
+
+    def _halt(self, exc: GitHubError) -> GitHubError:
+        """이후 요청도 실패할 사유를 기록하고 예외를 그대로 돌려준다."""
+
+        self.halted = str(exc)
+        return exc
 
     def pages(
         self, owner: str, repo: str, *, per_page: int, number: int | None = None
