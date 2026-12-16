@@ -2,7 +2,9 @@
 
 요약 생성은 요약 담당(`summarization/`, 김민수)이 구현한다. 여기서는 API 입·출력
 형식만 정의하며, 요약 담당의 `IssueSummary`와 같은 항목·근거 구조를 따른다.
-설명할 근거가 없으면 만들어 채우지 않는다(`text=null`, `evidence=[]`).
+
+근거 발췌는 원문과 대조해 검증하며, 검증에 실패한 발췌는 제거한다. 요약문은 유지하고,
+근거 충분 여부는 `status`로 나타낸다. 원문에 관련 내용이 없으면 `text=null`, `evidence=[]`로 둔다.
 """
 
 from __future__ import annotations
